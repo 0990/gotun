@@ -1,7 +1,7 @@
 package tun
 
 import (
-	"github.com/hashicorp/yamux"
+	"encoding/json"
 	"github.com/sirupsen/logrus"
 	"net"
 	"time"
@@ -15,10 +15,19 @@ type inputTCP struct {
 	streamHandler func(stream Stream)
 }
 
-func NewInputTCP(addr string, cfg TCPConfig) (*inputTCP, error) {
+func NewInputTCP(addr string, extra string) (*inputTCP, error) {
+	var tcpCfg TCPConfig
+
+	if extra != "" {
+		err := json.Unmarshal([]byte(extra), &tcpCfg)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	return &inputTCP{
 		addr: addr,
-		cfg:  cfg,
+		cfg:  tcpCfg,
 	}, nil
 }
 
@@ -62,37 +71,12 @@ func (p *inputTCP) serve() {
 }
 
 func (p *inputTCP) handleConn(conn net.Conn) {
-	if p.cfg.NoMux {
-		p.handleConnNoMux(conn)
-		return
-	}
-
-	p.handleConnYamux(conn)
+	p.handleConnNoMux(conn)
 }
 
 func (p *inputTCP) handleConnNoMux(conn net.Conn) {
 	c := &TCPConn{Conn: conn}
 	p.streamHandler(c)
-}
-
-func (p *inputTCP) handleConnYamux(conn net.Conn) {
-	session, err := yamux.Server(conn, nil)
-	if err != nil {
-		return
-	}
-	defer session.Close()
-
-	for {
-		stream, err := session.AcceptStream()
-		if err != nil {
-			return
-		}
-
-		s := &TCPYamuxStream{stream}
-		go func(p1 Stream) {
-			p.streamHandler(p1)
-		}(s)
-	}
 }
 
 func (p *inputTCP) Close() error {
