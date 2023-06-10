@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/0990/socks5"
-	"io/ioutil"
+	"io"
 	"net"
 	"net/http"
 )
@@ -36,7 +36,7 @@ func CheckTCP(addr string) (response string, err error) {
 		return "", fmt.Errorf("status code:%d", resp.StatusCode)
 	}
 
-	b, err := ioutil.ReadAll(resp.Body)
+	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return "", err
 	}
