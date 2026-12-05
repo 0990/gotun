@@ -45,6 +45,7 @@ type routeQualityMonitor struct {
 }
 
 func newRouteQualityMonitor(cfg RouteConfig, mgr *Manager, log *routeSwitchLog) *routeQualityMonitor {
+	cfg.Quality.normalize()
 	ctx, cancel := context.WithCancel(context.Background())
 	q := &routeQualityMonitor{cfg: cfg, mgr: mgr, log: log, states: make(map[string]*routeMemberQualityState), ctx: ctx, cancel: cancel, probe: probeRouteMember}
 	for _, name := range cfg.Members {
@@ -81,7 +82,7 @@ func (q *routeQualityMonitor) ensureCurrentLocked(available []string, now time.T
 		name, reason = available[0], "按成员顺序选择运行中的线路"
 		if q.cfg.Policy == "priority" {
 			for _, candidate := range available {
-				if s := q.states[candidate]; s != nil && s.ConsecutiveNormal >= 2 {
+				if s := q.states[candidate]; s != nil && s.ConsecutiveNormal >= q.cfg.Quality.RecoverySuccesses {
 					name, reason = candidate, "原成员不可用，按优先级选择连续正常的线路"
 					break
 				}
@@ -166,47 +167,54 @@ func (q *routeQualityMonitor) applyRound(results map[string]routeProbeResult, av
 	if cur == nil || allFailed {
 		return
 	}
+	if q.tryFaultSwitchLocked(available, cur, now) {
+		return
+	}
+	if now.Sub(q.lastSwitch) < time.Duration(*q.cfg.Quality.SwitchCooldownSec)*time.Second {
+		return
+	}
 	if q.cfg.Policy == "priority" {
-		q.applyPriorityLocked(available, cur, now)
+		q.applyPriorityLocked(available, now)
 		return
 	}
 	q.applyQualityLocked(available, cur, now)
 }
 
-// applyPriorityLocked 只在故障时转移；高优先级恢复稳定且冷却结束后回切。
-func (q *routeQualityMonitor) applyPriorityLocked(available []string, cur *routeMemberQualityState, now time.Time) {
-	if cur.ConsecutiveFailures >= 3 {
-		for _, name := range available {
-			if name != q.current && q.states[name].ConsecutiveNormal >= 2 {
-				q.chooseLocked(name, fmt.Sprintf("故障转移：当前连续失败 %d 次，备用连续正常 %d 次，按优先级选择", cur.ConsecutiveFailures, q.states[name].ConsecutiveNormal), now)
-				return
-			}
+// tryFaultSwitchLocked 依据入口阈值故障转移，允许绕过常规切换冷却。
+func (q *routeQualityMonitor) tryFaultSwitchLocked(available []string, cur *routeMemberQualityState, now time.Time) bool {
+	if cur.ConsecutiveFailures < q.cfg.Quality.FailoverFailures {
+		return false
+	}
+	for _, name := range available {
+		if name == q.current || q.states[name].ConsecutiveNormal < q.cfg.Quality.RecoverySuccesses {
+			continue
 		}
+		counts := fmt.Sprintf("当前连续失败 %d 次，备用连续正常 %d 次", cur.ConsecutiveFailures, q.states[name].ConsecutiveNormal)
+		reason := "故障切换：" + counts
+		if q.cfg.Policy == "priority" {
+			reason = "故障转移：" + counts + "，按优先级选择"
+		}
+		q.chooseLocked(name, reason, now)
+		return true
 	}
-	if now.Sub(q.lastSwitch) < 60*time.Second {
-		return
-	}
+	return false
+}
+
+// applyPriorityLocked 在冷却结束后回切到符合连续正常阈值的高优先级线路。
+func (q *routeQualityMonitor) applyPriorityLocked(available []string, now time.Time) {
 	for _, name := range available {
 		if name == q.current {
 			break
 		}
-		if q.states[name].ConsecutiveNormal >= 2 {
-			q.chooseLocked(name, fmt.Sprintf("优先级恢复回切：高优先级线路连续正常 %d 次，切换冷却已满 60 秒", q.states[name].ConsecutiveNormal), now)
+		if q.states[name].ConsecutiveNormal >= q.cfg.Quality.RecoverySuccesses {
+			q.chooseLocked(name, fmt.Sprintf("优先级恢复回切：高优先级线路连续正常 %d 次，切换冷却已满 %d 秒", q.states[name].ConsecutiveNormal, *q.cfg.Quality.SwitchCooldownSec), now)
 			return
 		}
 	}
 }
 
 func (q *routeQualityMonitor) applyQualityLocked(available []string, cur *routeMemberQualityState, now time.Time) {
-	if cur.ConsecutiveFailures >= 3 {
-		for _, name := range available {
-			if name != q.current && q.states[name].ConsecutiveNormal >= 2 {
-				q.chooseLocked(name, fmt.Sprintf("故障切换：当前连续失败 %d 次，备用连续正常 %d 次", cur.ConsecutiveFailures, q.states[name].ConsecutiveNormal), now)
-				return
-			}
-		}
-	}
-	if cur.Samples < routeQualityWindow || now.Sub(q.lastSwitch) < 60*time.Second {
+	if cur.Samples < routeQualityWindow {
 		return
 	}
 	best := q.current
@@ -269,7 +277,7 @@ func (q *routeQualityMonitor) round() {
 	for _, name := range q.cfg.Members {
 		svc, _ := q.mgr.GetService(name)
 		go func(name string, svc Service) {
-			r := routeProbeResult{status: routeProbeFailed, err: "member 未运行或已禁用", connectivity: "failed", skipped: true}
+			r := routeProbeResult{status: routeProbeFailed, err: probehistory.SkippedRouteError, connectivity: "failed", skipped: true}
 			if memberRunning(svc) {
 				r = q.probe(q.ctx, svc.Cfg(), q.cfg.Quality)
 			}

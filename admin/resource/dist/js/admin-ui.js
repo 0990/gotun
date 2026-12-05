@@ -56,6 +56,24 @@
             template:
                 '<div class="g-list-footer"><span>本页显示 {{visible}} 条 · 共 {{total}} 条</span><i-page v-if="total > 0" :total="total" :page-size="size || 20" :current="Number(page) || 1" simple @on-change="$emit(\'change\',$event)"></i-page></div>',
         },
+        "g-probe-legend": {
+            props: { loaded: Boolean, failed: Boolean },
+            data: function () {
+                return { statuses: [["normal", "正常"], ["slow", "慢"], ["failed", "失败"], ["common_failure", "共同失败"], ["empty", "无记录"]] };
+            },
+            template: `
+                <div class="g-probe-key">
+                    <strong>最近 10 分钟 · 北京时间</strong>
+                    <ul aria-label="探测状态图例">
+                        <li v-for="[id, label] in statuses" :key="id"><i class="g-probe-swatch" :class="'g-probe-color-' + id"></i>{{ label }}</li>
+                    </ul>
+                    <span class="g-probe-tap-hint">点按时间格查看详情</span>
+                    <span v-if="failed" role="status" class="g-probe-error">
+                        {{ loaded ? '探测图更新失败，显示上次结果' : '探测图加载失败' }}
+                        <button class="g-btn-link" @click="$emit('retry')">重试探测图</button>
+                    </span>
+                </div>`,
+        },
     };
     // 子组件局部注册，避免依赖启动包是否暴露全局 Vue。
     Object.keys(components).forEach(function (name) {
@@ -221,5 +239,40 @@
             this.listRequestId++;
         },
     };
-    global.GotunUI = { base: base, list: list, components: components };
+    const probeOverview = {
+        data: function () {
+            return { probeOverview: null, probeOverviewError: false, probeOverviewPending: false, probeOverviewRequestId: 0 };
+        },
+        created: function () {
+            this.loadProbeOverview();
+            this.probeOverviewTimer = setInterval(this.loadProbeOverview, 10000);
+        },
+        beforeDestroy: function () {
+            clearInterval(this.probeOverviewTimer);
+            this.probeOverviewRequestId++;
+        },
+        methods: {
+            refreshProbeList: function () {
+                this.loadProbeOverview();
+                return this.tableData();
+            },
+            loadProbeOverview: async function () {
+                if (this.probeOverviewPending) return;
+                this.probeOverviewPending = true;
+                const requestId = ++this.probeOverviewRequestId;
+                try {
+                    const response = await this.axios.get(this.$options.probeOverviewEndpoint, { timeout: 10000 });
+                    if (requestId !== this.probeOverviewRequestId) return;
+                    if (response.data.code !== 200) throw new Error(response.data.msg);
+                    this.probeOverview = response.data.data;
+                    this.probeOverviewError = false;
+                } catch (_) {
+                    if (requestId === this.probeOverviewRequestId) this.probeOverviewError = true;
+                } finally {
+                    if (requestId === this.probeOverviewRequestId) this.probeOverviewPending = false;
+                }
+            },
+        },
+    };
+    global.GotunUI = { base, list, components, probeOverview };
 })(window);

@@ -7,11 +7,11 @@
             unit="入口"
             @create="invokeCreate"
         ></g-page-heading>
-        <g-summary :rows="main_data" unit="入口" :loading="listLoading" @refresh="tableData"></g-summary>
-        <p class="g-route-hint">入口透明转发到成员的 input 监听地址；所有成员必须使用相同的 input 协议。</p>
+        <g-summary :rows="main_data" unit="入口" :loading="listLoading" @refresh="refreshProbeList"></g-summary>
+        <p class="g-route-hint">入口透明转发到成员的 input 监听地址；所有成员必须使用相同的 input 协议。<button class="g-btn-link g-route-policy-link" @click="policyModal = true">切换规则</button></p>
         <section class="g-panel" aria-label="智能路由 · 入口列表">
             <g-list-toolbar v-model="searchText" :filter.sync="statusFilter" :counts="listCounts"
-                ><button class="g-tools-button" @click="tableData">
+                ><button class="g-tools-button" @click="refreshProbeList">
                     <g-icon name="refresh"></g-icon>刷新
                 </button></g-list-toolbar
             >
@@ -22,13 +22,15 @@
                 @retry="tableData"
             ></g-list-feedback>
             <template v-if="!listError && filteredRows.length">
-                <table class="g-desktop-table">
+                <g-probe-legend :loaded="!!probeOverview" :failed="probeOverviewError" @retry="loadProbeOverview"></g-probe-legend>
+                <table class="g-desktop-table g-route-input-table">
                     <colgroup>
-                        <col style="width: 23%" />
-                        <col style="width: 12%" />
-                        <col style="width: 21%" />
-                        <col style="width: 28%" />
-                        <col style="width: 16%" />
+                        <col class="g-route-input-name-col" />
+                        <col class="g-route-input-state-col" />
+                        <col class="g-route-input-listen-col" />
+                        <col class="g-route-input-members-col" />
+                        <col class="g-route-input-probes-col" />
+                        <col class="g-route-input-actions-col" />
                     </colgroup>
                     <thead>
                         <tr>
@@ -36,6 +38,7 @@
                             <th>运行状态</th>
                             <th>监听地址</th>
                             <th>成员 / 线路状态</th>
+                            <th class="g-probe-status-cell">探测质量</th>
                             <th>操作</th>
                         </tr>
                     </thead>
@@ -62,25 +65,18 @@
                                 <span class="g-endpoint">{{ row.listen }}</span>
                             </td>
                             <td>
-                                <div v-for="(name, index) in row.members" :key="index" class="g-member g-member-probe">
-                                    <span class="g-priority">{{ index + 1 }}</span
-                                    ><span class="g-member-name">{{ name }}</span
-                                    ><span class="g-preferred" v-if="row.preferred_member === name">当前</span
-                                    ><span>{{
-                                        memberStatus(row, name)
-                                    }}</span
-                                    ><span
-                                        class="g-danger"
-                                        v-if="(row.member_no_health || []).indexOf(name) >= 0"
-                                        >无健康数据</span
-                                    >
+                                <div v-for="(name, index) in row.members" :key="index" class="g-member g-member-probe g-route-input-member">
+                                    <span class="g-priority">{{ index + 1 }}</span>
+                                    <span class="g-member-name" :title="name">{{ name }}</span>
                                     <button class="g-btn-link g-member-probe-button" :aria-label="'查看探测 · ' + row.name + ' · ' + name" @click="invokeProbeHistory(row, name)">查看探测</button>
+                                    <div v-if="row.member_quality" class="g-route-member-quality" :title="qualityText(row, name, true)">{{ qualityText(row, name) }}</div>
+                                    <div v-else class="g-route-member-quality">{{ memberStatus(row, name) }} <span v-if="(row.member_no_health || []).includes(name)" class="g-danger">无健康数据</span></div>
                                 </div>
-                                <div v-if="row.member_quality" class="g-route-quality">
-                                    <div v-for="name in row.members" :key="name" :title="((row.member_quality || {})[name] || {}).last_error">
-                                        {{ name }}：{{ qualityText(row, name) }}
-                                    </div>
-                                </div>
+                            </td>
+                            <td class="g-probe-status-cell">
+                                <g-probe-overview selection :name="row.name" :overview="probeOverview" :series="entryProbes(row)"
+                                    :members="row.members" :preferred="row.preferred_member" :disabled="row.disabled"
+                                    :full-path="row.probe_mode !== 'legacy_frame'" :unavailable="probeOverviewError" @switch-log="invokeSwitchLog(row)"></g-probe-overview>
                             </td>
                             <td>
                                 <div class="g-row-actions">
@@ -139,26 +135,21 @@
                         <div class="g-card-listen">
                             <span>监听</span><span class="g-endpoint">{{ row.listen }}</span>
                         </div>
+                        <div class="g-card-probes g-route-card-probes">
+                            <g-probe-overview selection :name="row.name" :overview="probeOverview" :series="entryProbes(row)"
+                                :members="row.members" :preferred="row.preferred_member" :disabled="row.disabled"
+                                :full-path="row.probe_mode !== 'legacy_frame'" :unavailable="probeOverviewError" @switch-log="invokeSwitchLog(row)"></g-probe-overview>
+                        </div>
                         <div class="g-card-members">
-                            <div v-for="(name, index) in row.members" :key="index" class="g-member g-member-probe">
-                                <span class="g-priority">{{ index + 1 }}</span
-                                ><span class="g-member-name">{{ name }}</span
-                                ><span class="g-preferred" v-if="row.preferred_member === name">当前</span
-                                ><span>{{
-                                    memberStatus(row, name)
-                                }}</span
-                                ><span class="g-danger" v-if="(row.member_no_health || []).indexOf(name) >= 0"
-                                    >无健康数据</span
-                                >
+                            <div v-for="(name, index) in row.members" :key="index" class="g-member g-member-probe g-route-input-member">
+                                <span class="g-priority">{{ index + 1 }}</span>
+                                <span class="g-member-name" :title="name">{{ name }}</span>
                                 <button class="g-btn-link g-member-probe-button" :aria-label="'查看探测 · ' + row.name + ' · ' + name" @click="invokeProbeHistory(row, name)">查看探测</button>
+                                <div v-if="row.member_quality" class="g-route-member-quality" :title="qualityText(row, name, true)">{{ qualityText(row, name) }}</div>
+                                <div v-else class="g-route-member-quality">{{ memberStatus(row, name) }} <span v-if="(row.member_no_health || []).includes(name)" class="g-danger">无健康数据</span></div>
                             </div>
                         </div>
                         <div v-for="warning in row.probe_warnings" :key="warning" class="g-form-note g-danger">{{ warning }}</div>
-                        <div v-if="row.member_quality" class="g-route-quality">
-                            <div v-for="name in row.members" :key="name" :title="((row.member_quality || {})[name] || {}).last_error">
-                                {{ name }}：{{ qualityText(row, name) }}
-                            </div>
-                        </div>
                         <div class="g-card-bottom">
                             <span class="g-subtext">{{ policyLabel(row) }}</span>
                             <div class="g-card-buttons">
@@ -197,6 +188,18 @@
         </section>
         <p class="g-page-note"><g-icon name="info"></g-icon>搜索与状态统计针对当前已加载列表。</p>
         <g-probe-history :target="historyTarget" @close="historyTarget = null"></g-probe-history>
+        <i-modal v-model="policyModal" title="切换规则" :width="580" class-name="g-dialog" footer-hide>
+            <div class="g-route-policy-rules">
+                <p>两种策略共用完整链路探测。默认现用线路连续失败 2 次且备用连续正常 2 次时立即转移，常规切换冷却 60 秒。这三项可按入口设置。</p>
+                <dl>
+                    <dt>优先级故障转移</dt>
+                    <dd>按成员顺序选路。高优先级线路达到连续正常次数，且切换冷却结束时回切。</dd>
+                    <dt>质量优先</dt>
+                    <dd>双方收满 20 次有效探测后，备用的慢或失败至少少 3 次、连续失败数为 0，且切换冷却结束时切换。质量持平时维持当前首选。</dd>
+                </dl>
+                <p>变更首选后，新连接优先走新线路。已有 TCP 连接沿原线路继续。</p>
+            </div>
+        </i-modal>
         <i-modal
             v-model="editModal"
             :title="editModalData.uuid ? '编辑入口' : '新建入口'"
@@ -260,6 +263,22 @@
                         <div v-for="warning in editModalData.probe_warnings" :key="warning">{{ warning }}</div>
                     </div>
                 </i-form-item>
+                <fieldset class="g-route-thresholds">
+                    <legend>切换阈值</legend>
+                    <div class="g-route-threshold-grid">
+                        <label v-for="field in thresholdFields" :key="field.key">
+                            <span class="g-route-threshold-label">{{ field.label }}</span>
+                            <span class="g-route-threshold-value">
+                                <input class="ivu-input" type="number" inputmode="numeric" step="1" :min="field.min"
+                                    :aria-label="field.ariaLabel" v-model.number="editModalData.quality[field.key]">
+                                <span aria-hidden="true">{{ field.unit }}</span>
+                            </span>
+                        </label>
+                    </div>
+                    <div class="g-form-note">故障转移可绕过冷却。回切和质量切换的冷却可设为 0 秒。</div>
+                    <div class="g-form-note" v-if="editModalData.policy === 'priority'">高优先级连续正常 {{ editModalData.quality.recovery_successes }} 次且冷却结束后回切。</div>
+                    <div class="g-form-note" v-else>择优需双方各收满 20 次有效探测，备用不良至少少 3 次、连续失败数为 0，且冷却结束。</div>
+                </fieldset>
                 <template>
                     <i-form-item label="下载探测目标">
                         <i-input v-model="editModalData.quality.download_url" placeholder="HTTPS 下载 URL" aria-label="下载探测目标"></i-input>
@@ -288,8 +307,6 @@
                         <i-input-number v-model="editModalData.quality.normal_ms" :min="1" :max="editModalData.quality.timeout_ms" aria-label="正常时间毫秒"></i-input-number>
                     </i-form-item>
                     <p class="g-form-note g-quality-traffic" role="status">{{ qualityTraffic }}</p>
-                    <p v-if="editModalData.policy === 'quality'" class="g-form-note">连续失败 3 次且备用连续正常 2 次时切换；窗口满 20 次且备用不良至少少 3 次时择优，普通切换冷却 60 秒。所有线路共同失败不计入质量窗口。</p>
-                    <p v-else class="g-form-note">连续失败 3 次时，按优先级切到连续正常 2 次的备用；高优先级连续正常 2 次且切换冷却满 60 秒后回切。慢请求不单独触发切换，故障转移可绕过冷却，共同失败无可靠备用时保持当前线路。</p>
                 </template>
                 <i-form-item label="启用">
                     <i-switch v-model="editModalEnabled"></i-switch>
@@ -343,17 +360,27 @@
 </template>
 <script type="text/javascript">
 module.exports = {
-    mixins: [window.GotunUI.list],
-    components: { "g-probe-history": httpVueLoader("/render?path=/shared/probe_history") },
+    mixins: [window.GotunUI.list, window.GotunUI.probeOverview],
+    probeOverviewEndpoint: "/api/route_input/probe_overview",
+    components: {
+        "g-probe-history": httpVueLoader("/render?path=/shared/probe_history"),
+        "g-probe-overview": httpVueLoader("/render?path=/shared/probe_overview"),
+    },
     data: function () {
         return {
             main_data: [],
             historyTarget: null,
+            policyModal: false,
             pageTotal: 0,
             pageSize: 0,
             tunnelOptions: [],
             editModal: false,
             editModalData: { uuid: "", name: "", listen: "", members: [], disabled: false, policy: "quality", quality: {} },
+            thresholdFields: [
+                { key: "failover_failures", label: "连续失败", ariaLabel: "连续失败次数", unit: "次", min: 1 },
+                { key: "recovery_successes", label: "备用连续正常", ariaLabel: "备用连续正常次数", unit: "次", min: 1 },
+                { key: "switch_cooldown_sec", label: "切换冷却", ariaLabel: "切换冷却秒", unit: "秒", min: 0 },
+            ],
             editModalEnabled: true,
             deleteModal: false,
             deleteModalData: {},
@@ -387,11 +414,19 @@ module.exports = {
         },
     },
     methods: {
+        entryProbes: function (row) {
+            return this.probeOverview && this.probeOverview.entries[row.uuid];
+        },
         invokeProbeHistory: function (row, name) {
             this.historyTarget = { routeUUID: row.uuid, routeName: row.name, name: name, kind: row.probe_mode === "legacy_frame" ? "frame" : "route" };
         },
         defaultQuality: function (value) {
-            return Object.assign({ download_url: "https://speed.cloudflare.com/__down?bytes=16384", connectivity_url: "https://www.gstatic.com/generate_204", download_status: 200, connectivity_status: 204, download_bytes: 16384, interval_sec: 30, timeout_ms: 5000, normal_ms: 2000 }, value || {});
+            const saved = value || {};
+            return Object.assign({ download_url: "https://speed.cloudflare.com/__down?bytes=16384", connectivity_url: "https://www.gstatic.com/generate_204", download_status: 200, connectivity_status: 204, download_bytes: 16384, interval_sec: 30, timeout_ms: 5000, normal_ms: 2000 }, saved, {
+                failover_failures: saved.failover_failures || 2,
+                recovery_successes: saved.recovery_successes || 2,
+                switch_cooldown_sec: saved.switch_cooldown_sec ?? 60,
+            });
         },
         policyLabel: function (row) {
             if (row.probe_mode === "legacy_frame") return "优先级故障转移（旧版单跳探测）";
@@ -403,19 +438,20 @@ module.exports = {
             const labels = { normal: "正常", slow: "慢", failed: "失败", common_failure: "共同失败", evaluating: "评估中" };
             return labels[q.status] || "评估中";
         },
-        qualityText: function (row, name) {
+        qualityText: function (row, name, detail) {
             const q = (row.member_quality || {})[name];
             if (!q) return "评估中";
             const labels = { normal: "正常", slow: "慢", failed: "失败", common_failure: "共同失败", evaluating: "评估中" };
             let text = labels[q.status] || "评估中";
             if (row.policy === "quality") {
-                text += " · 不良 " + q.bad_samples + "/" + q.samples + "（窗口 20 次）";
-                if (q.samples < 20) text += " · 评估中";
+                text += " · 不良 " + q.bad_samples + "/" + q.samples;
+                if (detail) text += "（窗口 20 次）";
+                if (q.samples < 20 && q.status !== "evaluating") text += " · 评估中";
             }
-            text += " · 连续失败 " + q.consecutive_failures + " · 连续正常 " + (q.consecutive_normal || 0);
+            if (row.policy !== "quality" || detail) text += " · 连续失败 " + q.consecutive_failures + " · 连续正常 " + (q.consecutive_normal || 0);
             if (q.last_duration_ms > 0) text += " · " + q.last_duration_ms + " ms";
-            if (q.connectivity) text += q.connectivity === "ok" ? " · 连通确认成功" : " · 连通确认失败";
-            if (q.last_error) text += " · " + q.last_error;
+            if (detail && q.connectivity) text += q.connectivity === "ok" ? " · 连通确认成功" : " · 连通确认失败";
+            if (detail && q.last_error) text += " · " + q.last_error;
             return text;
         },
         invokeRowAction: function (action, row) {
@@ -475,6 +511,15 @@ module.exports = {
             this.editModal = true;
         },
         invokeSave: function () {
+            const quality = this.editModalData.quality;
+            if (![quality.failover_failures, quality.recovery_successes].every(value => Number.isSafeInteger(value) && value >= 1)) {
+                this.showError("连续失败次数和备用连续正常次数必须为正整数");
+                return;
+            }
+            if (!Number.isSafeInteger(quality.switch_cooldown_sec) || quality.switch_cooldown_sec < 0) {
+                this.showError("切换冷却时间必须为非负整数秒");
+                return;
+            }
             var url = this.editModalData.uuid ? "/api/route_input/edit" : "/api/route_input/create";
             var payload = {
                 uuid: this.editModalData.uuid,
@@ -483,7 +528,7 @@ module.exports = {
                 members: this.editModalData.members,
                 disabled: !this.editModalEnabled,
                 policy: this.editModalData.policy,
-                quality: this.editModalData.quality,
+                quality: quality,
             };
             return this.saveConfiguration(url, payload);
         },

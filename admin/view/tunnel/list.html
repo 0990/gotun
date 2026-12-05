@@ -91,7 +91,7 @@
             accept=".tun"
             @change="invokeImport"
         />
-        <g-summary :rows="main_data" unit="隧道" :loading="listLoading" @refresh="tableData"></g-summary>
+        <g-summary :rows="main_data" unit="隧道" :loading="listLoading" @refresh="refreshProbeList"></g-summary>
         <section class="g-panel" aria-label="隧道列表">
             <g-list-toolbar v-model="searchText" :filter.sync="statusFilter" :counts="listCounts"
                 ><button class="g-tools-button" @click="toolsModal = true">
@@ -104,20 +104,21 @@
                 @retry="tableData"
             ></g-list-feedback>
             <template v-if="!listError && filteredRows.length">
-                <table class="g-desktop-table">
+                <g-probe-legend :loaded="!!probeOverview" :failed="probeOverviewError" @retry="loadProbeOverview"></g-probe-legend>
+                <table class="g-desktop-table g-tunnel-table">
                     <colgroup>
-                        <col style="width: 24%" />
-                        <col style="width: 12%" />
-                        <col style="width: 14%" />
-                        <col style="width: 19%" />
-                        <col style="width: 22%" />
-                        <col style="width: 9%" />
+                        <col class="g-tunnel-name-col" />
+                        <col class="g-tunnel-state-col" />
+                        <col class="g-tunnel-probe-col" />
+                        <col class="g-tunnel-input-col" />
+                        <col class="g-tunnel-output-col" />
+                        <col class="g-tunnel-actions-col" />
                     </colgroup>
                     <thead>
                         <tr>
                             <th>隧道名称</th>
                             <th>运行状态</th>
-                            <th>延迟 / 丢包</th>
+                            <th class="g-probe-status-cell">探测状态</th>
                             <th>监听入口</th>
                             <th>转发出口</th>
                             <th>启用</th>
@@ -144,19 +145,10 @@
                                     ><span class="g-dot"></span>{{ stateLabel(row) }}</span
                                 >
                                 <div class="g-subtext">{{ healthLabel(row.quality_status) }}</div>
+                                <div v-if="row.bandwidth_status === 'ok'" class="g-subtext">{{ row.bandwidth_mbps }} Mbps</div>
                             </td>
-                            <td>
-                                <span class="g-quality"
-                                    ><g-icon name="activity"></g-icon
-                                    >{{ row.quality_rtt >= 0 ? row.quality_rtt : "—" }}
-                                    <small>ms</small></span
-                                >
-                                <div class="g-subtext">
-                                    {{ row.quality_loss >= 0 ? row.quality_loss + "% 丢包" : "未探测"
-                                    }}<template v-if="row.bandwidth_status === 'ok'">
-                                        · {{ row.bandwidth_mbps }} Mbps</template
-                                    >
-                                </div>
+                            <td class="g-probe-status-cell">
+                                <g-probe-overview :name="row.name" :overview="probeOverview" :series="probeOverview && probeOverview.tunnels[row.uuid]" :unavailable="probeOverviewError"></g-probe-overview>
                             </td>
                             <td>
                                 <span class="g-proto">{{ endpointProto(row.input) }}</span
@@ -244,20 +236,11 @@
                                 ><span class="g-endpoint">{{ endpointAddr(row.output) }}</span>
                             </div>
                         </div>
+                        <div class="g-card-probes">
+                            <g-probe-overview :name="row.name" :overview="probeOverview" :series="probeOverview && probeOverview.tunnels[row.uuid]" :unavailable="probeOverviewError"></g-probe-overview>
+                        </div>
                         <div class="g-card-bottom">
-                            <div class="g-card-metrics">
-                                <span class="g-quality"
-                                    ><g-icon name="activity"></g-icon
-                                    >{{ row.quality_rtt >= 0 ? row.quality_rtt : "—" }}
-                                    <small>ms</small></span
-                                >
-                                <div class="g-subtext">
-                                    {{ row.quality_loss >= 0 ? row.quality_loss + "% 丢包" : "未探测"
-                                    }}<template v-if="row.bandwidth_status === 'ok'">
-                                        · {{ row.bandwidth_mbps }} Mbps</template
-                                    >
-                                </div>
-                            </div>
+                            <span class="g-subtext">{{ healthLabel(row.quality_status) }}<template v-if="row.bandwidth_status === 'ok'"> · {{ row.bandwidth_mbps }} Mbps</template></span>
                             <div class="g-card-buttons">
                                 <button class="g-btn-link" @click="invokeEdit(row)">编辑</button
                                 ><i-dropdown
@@ -326,7 +309,7 @@
             <div class="g-tool-grid">
                 <button class="g-btn" @click="$refs.importFile.click()">
                     <g-icon name="import"></g-icon>导入 .tun</button
-                ><button class="g-btn" @click="tableData"><g-icon name="refresh"></g-icon>刷新列表</button>
+                ><button class="g-btn" @click="refreshProbeList"><g-icon name="refresh"></g-icon>刷新列表</button>
             </div>
         </i-modal>
         <i-modal v-model="viewModal" :width="680" title="隧道详情" class-name="g-dialog" footer-hide
@@ -371,8 +354,12 @@
 </template>
 <script type="text/javascript">
 module.exports = {
-    mixins: [window.GotunUI.list],
-    components: { "g-probe-history": httpVueLoader("/render?path=/shared/probe_history") },
+    mixins: [window.GotunUI.list, window.GotunUI.probeOverview],
+    probeOverviewEndpoint: "/api/tunnel/probe_overview",
+    components: {
+        "g-probe-history": httpVueLoader("/render?path=/shared/probe_history"),
+        "g-probe-overview": httpVueLoader("/render?path=/shared/probe_overview"),
+    },
     data: function () {
         return {
             main_data: [],
@@ -409,14 +396,6 @@ module.exports = {
             currentRow: null,
             clonePending: false,
             listRefreshTimer: null,
-            col_list: [
-                { title: "name", key: "name" },
-                { title: "status", slot: "status_slot" },
-                { title: "bw_rtt_loss", key: "stats_display" },
-                { title: "input", key: "input" },
-                { title: "output", key: "output" },
-                { title: "启用", slot: "detail_button", width: 90, align: "center" },
-            ],
             routePage: this.page ? this.page : "",
             info: {},
             search_fields: [],
@@ -490,8 +469,6 @@ module.exports = {
             item.bandwidth_status = bandwidth.status || "disabled";
             item.bandwidth_mbps =
                 item.bandwidth_status === "disabled" ? -1 : Number(Number(bandwidth.mbps ?? 0).toFixed(2));
-            item.stats_display =
-                Math.round(item.bandwidth_mbps) + "|" + item.quality_rtt + "|" + item.quality_loss;
             if (item.disabled) {
                 item.status = "disabled";
             }

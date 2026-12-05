@@ -4,12 +4,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"strings"
+	"time"
 )
 
-// RouteQualityConfig 控制完整业务路径探测；字节数是未压缩响应正文长度。
+const (
+	defaultRouteFailoverFailures  = 2
+	defaultRouteRecoverySuccesses = 2
+	defaultRouteSwitchCooldownSec = 60
+)
+
+// RouteQualityConfig 控制完整业务路径探测与切换。字节数是未压缩响应正文长度。
 type RouteQualityConfig struct {
 	DownloadURL        string `json:"download_url"`
 	ConnectivityURL    string `json:"connectivity_url"`
@@ -19,6 +27,9 @@ type RouteQualityConfig struct {
 	IntervalSec        int    `json:"interval_sec"`
 	TimeoutMS          int    `json:"timeout_ms"`
 	NormalMS           int    `json:"normal_ms"`
+	FailoverFailures   int    `json:"failover_failures"`
+	RecoverySuccesses  int    `json:"recovery_successes"`
+	SwitchCooldownSec  *int   `json:"switch_cooldown_sec,omitempty"` // 缺省采用默认值，零秒表示立即满足冷却条件。
 }
 
 func (c *RouteQualityConfig) normalize() {
@@ -46,6 +57,16 @@ func (c *RouteQualityConfig) normalize() {
 	if c.NormalMS == 0 {
 		c.NormalMS = 2000
 	}
+	if c.FailoverFailures == 0 {
+		c.FailoverFailures = defaultRouteFailoverFailures
+	}
+	if c.RecoverySuccesses == 0 {
+		c.RecoverySuccesses = defaultRouteRecoverySuccesses
+	}
+	if c.SwitchCooldownSec == nil {
+		seconds := defaultRouteSwitchCooldownSec
+		c.SwitchCooldownSec = &seconds
+	}
 }
 
 func (c RouteQualityConfig) validate() error {
@@ -71,6 +92,12 @@ func (c RouteQualityConfig) validate() error {
 	}
 	if c.TimeoutMS < 100 || c.TimeoutMS > 30000 || c.NormalMS < 1 || c.NormalMS > c.TimeoutMS {
 		return errors.New("总超时必须在 100 到 30000 毫秒之间，正常时间必须大于零且不超过总超时")
+	}
+	if c.FailoverFailures < 1 || c.RecoverySuccesses < 1 {
+		return errors.New("连续失败次数和备用连续正常次数必须为正整数")
+	}
+	if seconds := *c.SwitchCooldownSec; seconds < 0 || int64(seconds) > math.MaxInt64/int64(time.Second) {
+		return errors.New("切换冷却时间必须为可表示的非负秒数")
 	}
 	return nil
 }

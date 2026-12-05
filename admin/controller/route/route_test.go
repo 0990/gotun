@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -162,7 +163,8 @@ func testFullPathConfigAPIEditAndValidation(t *testing.T, policy string) {
 	t.Cleanup(func() { _ = mgr.RemoveRoute("quality") })
 	rs, _ := mgr.GetRoute("quality")
 	view := routeToModel(rs)
-	if view.Quality.DownloadBytes != 16384 || view.MemberQuality["socks"].Status != "evaluating" {
+	if view.Quality.DownloadBytes != 16384 || view.MemberQuality["socks"].Status != "evaluating" ||
+		view.Quality.FailoverFailures != 2 || view.Quality.RecoverySuccesses != 2 || view.Quality.SwitchCooldownSec == nil || *view.Quality.SwitchCooldownSec != 60 {
 		t.Fatalf("默认配置和评估状态缺失: %+v", view)
 	}
 	if view.ProbeMode != tun.RouteProbeFullPath || len(view.MemberNoHealth) != 0 {
@@ -171,6 +173,9 @@ func testFullPathConfigAPIEditAndValidation(t *testing.T, policy string) {
 	view.Quality.DownloadURL = "https://download.example.com/file"
 	view.Quality.ConnectivityURL = "https://check.example.com/ok"
 	view.Quality.IntervalSec = 60
+	view.Quality.FailoverFailures, view.Quality.RecoverySuccesses = 4, 3
+	cooldown := 0
+	view.Quality.SwitchCooldownSec = &cooldown
 	invoke := func(v model.Route) int {
 		body, err := json.Marshal(v)
 		if err != nil {
@@ -192,7 +197,7 @@ func testFullPathConfigAPIEditAndValidation(t *testing.T, policy string) {
 		t.Fatalf("保存失败: %d", code)
 	}
 	rs, _ = mgr.GetRoute("quality")
-	if got := routeToModel(rs); got.Quality != view.Quality || got.Policy != policy {
+	if got := routeToModel(rs); !reflect.DeepEqual(got.Quality, view.Quality) || got.Policy != policy {
 		t.Fatalf("编辑往返失败: %+v", got)
 	}
 	view.Quality.DownloadURL = "http://insecure.example.com"
@@ -202,6 +207,11 @@ func testFullPathConfigAPIEditAndValidation(t *testing.T, policy string) {
 	rs, _ = mgr.GetRoute("quality")
 	if rs.RouteCfg().Quality.DownloadURL != "https://download.example.com/file" {
 		t.Fatal("保存失败应保留原配置")
+	}
+	view = routeToModel(rs)
+	view.Quality.FailoverFailures = -1
+	if code := invoke(view); code == 200 {
+		t.Fatal("不应接受负数连续失败次数")
 	}
 }
 

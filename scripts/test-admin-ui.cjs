@@ -95,8 +95,12 @@ let failSave = false,
     streamClosed = false;
 const writes = [];
 let failHistory = false;
+let failOverview = false;
 const historyReads = [];
 const historyTime = new Date(Math.floor((Date.now() - 5 * 60000) / 1000) * 1000 + 8 * 3600000).toISOString().slice(0, 19);
+const overviewStart = Date.parse("2026-12-05T11:34:00+08:00");
+const routeSwitchTime = overviewStart + 350400;
+const routeSwitchReason = "质量切换：最近 20 次不良由 5 次降为 1 次";
 const historyFixture = Array.from({ length: 55 }, (_, i) => ({
     id: i + 2, tunnel_uuid: "a", time: historyTime + ".123+08:00",
     kind: i % 2 ? "route" : "frame", route_name: i % 2 ? "socks5-password" : "",
@@ -162,6 +166,32 @@ const server = http.createServer(async (req, res) => {
             }
             if (action === "quality")
                 return json(res, { code: 200, data: { summary: tunnels[0].quality_summary, details: {} } });
+            if (action === "probe_overview") {
+                if (failOverview) return json(res, { code: 500, msg: "探测图查询失败测试" });
+                const frame = Array.from({ length: 60 }, (_, index) => ({ index, status: "normal", count: 3 }));
+                frame.push({ index: 59, status: "failed", count: 1 });
+                const route = Array.from({ length: 20 }, (_, index) => ({ index: index * 3 + 2, status: index > 16 ? "slow" : "normal", count: 1 }));
+                if (kind === "route_input") return json(res, { code: 200, data: {
+                    since_ms: overviewStart, until_ms: overviewStart + 600000, step_ms: 10000,
+                    entries: {
+                        input: { current: backupMemberName, frame: frame.filter(bucket => bucket.index >= 2), route, segments: [
+                            { since_ms: overviewStart + 20000, until_ms: routeSwitchTime, member: primaryMemberName },
+                            { since_ms: routeSwitchTime, until_ms: overviewStart + 600000, member: backupMemberName },
+                        ], switches: [
+                            { at_ms: overviewStart + 20000, from: "", to: primaryMemberName, reason: "选择首选线路" },
+                            { at_ms: routeSwitchTime, from: primaryMemberName, to: backupMemberName, reason: routeSwitchReason },
+                        ] },
+                        priority: { current: primaryMemberName, frame, route, segments: [
+                            { since_ms: overviewStart, until_ms: overviewStart + 600000, member: primaryMemberName },
+                        ], switches: [] },
+                        legacy: { current: primaryMemberName, frame: [], route: [], segments: [], switches: [] },
+                    },
+                } });
+                return json(res, { code: 200, data: {
+                    since_ms: overviewStart, until_ms: overviewStart + 600000, step_ms: 10000,
+                    tunnels: { a: { frame, route, entrances: ["socks5-in", "socks5-backup"] }, b: { entrances: ["socks5-in"] } },
+                } });
+            }
             if (action === "probe_history") {
                 historyReads.push(Object.fromEntries(url.searchParams));
                 if (failHistory) return json(res, { code: 500, msg: "历史查询失败测试" });
@@ -187,11 +217,14 @@ const server = http.createServer(async (req, res) => {
                 const rows = matches.slice(0, 50);
                 return json(res, { code: 200, data: { records: rows, next_before: matches.length > 50 ? rows.at(-1).id : 0 } });
             }
-            if (action === "switch_log")
+            if (action === "switch_log") {
+                if (kind === "route_input" && url.searchParams.get("name") === "auto_input")
+                    return json(res, { code: 200, data: [{ time: "2026-12-05 11:39:50", from: primaryMemberName, to: backupMemberName, reason: routeSwitchReason }] });
                 return json(res, {
                     code: 200,
                     data: [{ time: "2026-10-17 18:10:00", from: tunnels[1].name, to: tunnels[0].name }],
                 });
+            }
             if (action === "check_server") return json(res, { code: 200, msg: "检测完成（内存接口）" });
             if (action === "bandwidth")
                 return json(res, { code: 200, data: { summary: { status: "ok", mbps: 50 } } });
@@ -231,7 +264,7 @@ const server = http.createServer(async (req, res) => {
             const component = url.searchParams.get("path");
             assert.match(
                 component,
-                /^\/(layout\/default|shared\/probe_history|tunnel\/(list|create|edit)|route_(input|output)\/list|service\/list)$/,
+                /^\/(layout\/default|shared\/probe_(history|overview)|tunnel\/(list|create|edit)|route_(input|output)\/list|service\/list)$/,
             );
             file = path.join(root, "admin/view", component + ".html");
         } else if (url.pathname === "/login") file = path.join(root, "admin/view/login.html");
@@ -335,6 +368,29 @@ async function main() {
             await modal().waitFor({ state: "hidden" });
         };
         await goto("route_input");
+        const entryChart = page.locator(".g-route-input-table tbody tr").first().locator(".g-probe-overview");
+        const selectionTrack = entryChart.locator(".g-probe-selection");
+        await selectionTrack.waitFor();
+        assert.equal(await entryChart.locator(".g-route-probe-current > strong").textContent(), backupMemberName);
+        assert.equal(await selectionTrack.locator(".g-probe-member-band").count(), 2);
+        assert.equal(await entryChart.locator(".g-probe-switch-marker").count(), 3, "切换竖线应在三条图对齐");
+        assert.deepEqual(await entryChart.locator(".g-probe-ticks span").allTextContents(), ["11:34", "11:39", "11:44"]);
+        const selectionWidth = (await selectionTrack.boundingBox()).width;
+        await selectionTrack.hover({ position: { x: selectionWidth * 0.5 / 60, y: 10 } });
+        await entryChart.locator(".g-probe-tooltip").getByText("未知", { exact: true }).waitFor();
+        await selectionTrack.focus();
+        await entryChart.locator(".g-probe-tooltip").getByText(backupMemberName, { exact: true }).waitFor();
+        await selectionTrack.hover({ position: { x: selectionWidth * 35.5 / 60, y: 10 } });
+        await entryChart.locator(".g-probe-tooltip").getByText(routeSwitchReason, { exact: true }).waitFor();
+        await entryChart.locator(".g-probe-tooltip").getByText(primaryMemberName + " → " + backupMemberName, { exact: true }).waitFor();
+        await selectionTrack.press("Escape");
+        await screenshot("desktop-route-overview");
+        await entryChart.getByRole("button", { name: /最近切换 11:39:50/ }).click();
+        await modal().getByText(routeSwitchReason, { exact: true }).waitFor();
+        await closeProbe();
+        await page.getByRole("button", { name: "切换规则", exact: true }).click();
+        await modal().getByText("质量优先", { exact: true }).waitFor();
+        await closeProbe();
         await page.getByRole("button", { name: "查看探测 · auto_input · " + primaryMemberName }).click();
         await modal().getByText("auto_input · 完整链路探测", { exact: true }).waitFor();
         await modal().getByText("15 次探测", { exact: true }).waitFor();
@@ -346,6 +402,27 @@ async function main() {
         assert.equal(historyReads.at(-1).route_uuid, "input");
         await closeProbe();
         await page.setViewportSize({ width: 390, height: 844 });
+        const legacyChart = page.locator(".g-cards .g-card").filter({ has: page.locator(".g-name", { hasText: "auto_legacy" }) }).locator(".g-probe-overview");
+        await legacyChart.getByText("暂无首选记录", { exact: true }).waitFor();
+        await legacyChart.getByText("旧版单跳入口", { exact: true }).waitFor();
+        await overflow();
+        await screenshot("mobile-route-overview");
+        const touch = await browser.newPage({ viewport: { width: 320, height: 740 }, hasTouch: true, isMobile: true });
+        try {
+            await touch.goto(base + "/#/route_input/list");
+            const chart = touch.locator(".g-cards .g-card").first().locator(".g-probe-overview");
+            await chart.locator(".g-probe-selection").tap();
+            const details = chart.locator(".g-probe-tooltip");
+            await details.getByText("首选隧道", { exact: true }).waitFor();
+            const plotBox = await chart.locator(".g-probe-pair").boundingBox();
+            const detailsBox = await details.boundingBox();
+            assert.ok(detailsBox.y >= plotBox.y + plotBox.height, "手机时段详情应展开在图下方");
+            await details.getByRole("button", { name: "收起时段详情" }).tap();
+            await details.waitFor({ state: "hidden" });
+            assert.equal(await touch.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+        } finally {
+            await touch.close();
+        }
         await page.getByRole("button", { name: "查看探测 · auto_priority · " + primaryMemberName }).click();
         await modal().getByText("auto_priority · 完整链路探测", { exact: true }).waitFor();
         await modal().getByText("13 次探测", { exact: true }).waitFor();
@@ -363,6 +440,30 @@ async function main() {
         await page.locator(".g-desktop-table tbody tr").first().waitFor();
         assert.equal(await page.locator(".g-summary>div").nth(1).locator("strong").textContent(), "1");
         assert.equal(await page.locator(".g-desktop-table tbody tr").count(), 1, "隧道管理默认仅显示运行中");
+        assert.equal(await page.getByRole("columnheader", { name: "延迟 / 丢包" }).count(), 0);
+        assert.equal(await page.getByRole("columnheader", { name: "探测状态" }).count(), 1);
+        const overview = page.locator(".g-desktop-table .g-probe-overview");
+        const frameTrack = overview.locator(".g-probe-frame"), routeTrack = overview.locator(".g-probe-route");
+        await routeTrack.waitFor();
+        assert.equal(await overview.locator(".g-probe-source").textContent(), "2 个入口");
+        assert.deepEqual(await overview.locator(".g-probe-ticks span").allTextContents(), ["11:34", "11:39", "11:44"]);
+        const frameBox = await frameTrack.boundingBox(), routeBox = await routeTrack.boundingBox();
+        assert.ok(frameBox.x === routeBox.x && frameBox.y < routeBox.y, "两个探测图应在同一列上下对齐");
+        assert.match(await frameTrack.evaluate(el => getComputedStyle(el).backgroundImage), /rgb\(196, 72, 85\)/);
+        assert.match(await routeTrack.evaluate(el => getComputedStyle(el).backgroundImage), /rgb\(187, 121, 28\)/);
+        await frameTrack.focus();
+        await overview.locator(".g-probe-tooltip").getByText("失败 1 次", { exact: true }).waitFor();
+        await overview.locator(".g-probe-tooltip").getByText("正常 3 次", { exact: true }).waitFor();
+        await overview.locator(".g-probe-tooltip").getByText("慢 1 次", { exact: true }).waitFor();
+        await frameTrack.press("Escape");
+        failOverview = true;
+        await page.getByRole("button", { name: "刷新列表", exact: true }).click();
+        await page.getByText("探测图更新失败，显示上次结果", { exact: false }).waitFor();
+        assert.ok(await routeTrack.isVisible());
+        failOverview = false;
+        await page.getByRole("button", { name: "重试探测图", exact: true }).click();
+        await page.getByText("探测图更新失败，显示上次结果", { exact: false }).waitFor({ state: "hidden" });
+        await screenshot("desktop-probe-overview");
         await page.locator(".g-desktop-table .g-more").first().click();
         await page.locator(".ivu-dropdown-transfer:visible").getByText("探测历史", { exact: true }).click();
         await modal().getByText("探测历史 - goai_tcpmux_pw", { exact: true }).waitFor();
@@ -502,6 +603,9 @@ async function main() {
         )) {
             assert.ok(label.width >= label.font * 2 && label.height < label.font * 2.5, "入口出口标签换行");
         }
+        const cardProbes = page.locator(".g-card .g-card-probes").first();
+        assert.equal(await cardProbes.locator(".g-probe-strip:visible").count(), 2);
+        assert.equal(await cardProbes.locator(".g-probe-ticks:visible").count(), 1);
         await screenshot("mobile");
         await page.getByRole("button", { name: "全部 3", exact: true }).click();
         await page.getByRole("searchbox").fill("quic");
@@ -509,6 +613,7 @@ async function main() {
         await page.getByRole("searchbox").fill("");
         await page.getByRole("button", { name: "已停用 1", exact: true }).click();
         assert.equal(await page.locator(".g-card").count(), 1);
+        assert.equal(await cardProbes.getByText("暂无探测记录", { exact: true }).count(), 2);
         await page.getByRole("button", { name: "全部 3", exact: true }).click();
         failToggle = true;
         await page.locator(".g-card .g-switch").first().click();
@@ -633,6 +738,25 @@ async function main() {
             failSave = true;
             if (kind === "route_input") {
                 await modal().getByText("2 条共 2.83 GB", { exact: false }).waitFor();
+                const thresholdGrid = modal().locator(".g-route-threshold-grid");
+                for (const [label, expected, value] of [["连续失败次数", "2", "4"], ["备用连续正常次数", "2", "3"], ["切换冷却秒", "60", "0"]]) {
+                    const input = thresholdGrid.getByRole("spinbutton", { name: label, exact: true });
+                    assert.equal(await input.inputValue(), expected);
+                    assert.equal(await input.getAttribute("inputmode"), "numeric");
+                    await input.fill(value);
+                    await input.blur();
+                }
+                for (const width of [320, 375, 390]) {
+                    await page.setViewportSize({ width, height: 844 });
+                    await thresholdGrid.scrollIntoViewIfNeeded();
+                    const boxes = await thresholdGrid.locator("input").evaluateAll(fields => fields.map(field => {
+                        const { x, y, width, height } = field.getBoundingClientRect();
+                        return { x, y, width, height };
+                    }));
+                    assert.ok(boxes.every((box, index) => box.height >= 44 && box.x + box.width <= width && Math.abs(box.y - boxes[0].y) < 1 && (!index || box.x > boxes[index - 1].x)), "窄屏的三个切换阈值应并排，输入框至少 44px 高");
+                    await overflow();
+                }
+                await screenshot("mobile-switch-thresholds");
                 await modal().getByPlaceholder("HTTPS 下载 URL").fill("https://download.example.com/probe.bin");
                 await modal().getByPlaceholder("HTTPS 连通性 URL").fill("https://check.example.com/ok");
                 const interval = modal().locator('[aria-label="探测间隔秒"] input');
@@ -664,9 +788,13 @@ async function main() {
                 assert.equal(payload.quality.download_url, "https://download.example.com/probe.bin");
                 assert.equal(payload.quality.connectivity_url, "https://check.example.com/ok");
                 assert.equal(payload.quality.interval_sec, 60);
+                assert.equal(payload.quality.failover_failures, 4);
+                assert.equal(payload.quality.recovery_successes, 3);
+                assert.equal(payload.quality.switch_cooldown_sec, 0);
                 await page.locator(".g-card").first().getByText("编辑", { exact: true }).click();
                 await modal().waitFor();
                 assert.equal(await modal().getByPlaceholder("HTTPS 下载 URL").inputValue(), payload.quality.download_url);
+                assert.equal(await modal().getByRole("spinbutton", { name: "切换冷却秒", exact: true }).inputValue(), "0");
                 await modal().getByRole("button", { name: "取消", exact: true }).click();
                 const priority = page.locator(".g-card").filter({ has: page.locator(".g-name", { hasText: "auto_priority" }) });
                 await priority.getByText("优先级故障转移（完整链路）", { exact: true }).waitFor();
@@ -675,12 +803,17 @@ async function main() {
                 await priority.getByText("编辑", { exact: true }).click();
                 assert.equal(await modal().getByPlaceholder("HTTPS 下载 URL").inputValue(), "https://priority.example.com/probe.bin");
                 await modal().getByText("高优先级连续正常 2 次", { exact: false }).waitFor();
+                const recovery = modal().getByRole("spinbutton", { name: "备用连续正常次数", exact: true });
+                await recovery.fill("5");
+                await recovery.blur();
                 const choosePolicy = async (label) => {
                     await modal().locator('[aria-label="切换策略"]').click();
                     await page.locator(".ivu-select-dropdown:visible .ivu-select-item").getByText(label, { exact: true }).click();
                 };
                 await choosePolicy("质量优先（完整链路）");
                 await choosePolicy("优先级故障转移（完整链路）");
+                assert.equal(await recovery.inputValue(), "5");
+                await modal().getByText("高优先级连续正常 5 次", { exact: false }).waitFor();
                 assert.equal(await modal().getByPlaceholder("HTTPS 下载 URL").inputValue(), "https://priority.example.com/probe.bin");
                 await overflow();
                 await screenshot("mobile-priority-config");
@@ -690,6 +823,9 @@ async function main() {
                 assert.equal(priorityPayload.policy, "priority");
                 assert.equal(priorityPayload.quality.interval_sec, 45);
                 assert.equal(priorityPayload.quality.download_url, "https://priority.example.com/probe.bin");
+                assert.equal(priorityPayload.quality.recovery_successes, 5);
+                assert.equal(priorityPayload.quality.failover_failures, 2);
+                assert.equal(priorityPayload.quality.switch_cooldown_sec, 60);
                 const legacy = page.locator(".g-card").filter({ has: page.locator(".g-name", { hasText: "auto_legacy" }) });
                 await legacy.getByText("优先级故障转移（旧版单跳探测）", { exact: true }).waitFor();
                 await legacy.getByText("legacy_tcp：完整链路探测要求 member 的 input 为 socks5x", { exact: true }).waitFor();
@@ -741,7 +877,7 @@ async function main() {
         await overflow();
         assert.deepEqual(errors, [], "浏览器运行错误");
         console.log(
-            "通过：四个页面、9 种宽度、文字对比度与地址字号、长 IPv6、默认运行中筛选、探测状态时间图/放大/入口线路/自定义时间区间/跨时区/筛选/翻页/错误重试、搜索筛选、保存失败重试、真实字段、四种服务、成员排序、两种入口策略共用探测配置与切换保留、优先级状态、旧版兼容提示、启停失败回退、导入导出、克隆删除、SOCKS5 双阶段检测、MTR 关闭与探测清理。",
+            "通过：四个页面、9 种宽度、文字对比度与地址字号、长 IPv6、默认运行中筛选、列表双探测图/跨时区/刷新重试、入口首选隧道/切换标记/策略说明、探测状态时间图/放大/入口线路/自定义时间区间/筛选/翻页、搜索筛选、保存失败重试、真实字段、四种服务、成员排序、两种入口策略共用探测配置与切换保留、优先级状态、旧版兼容提示、启停失败回退、导入导出、克隆删除、SOCKS5 双阶段检测、MTR 关闭与探测清理。",
         );
     } finally {
         await browser.close();

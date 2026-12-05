@@ -80,6 +80,7 @@ func Register(assets embed.FS, listen string, mgr *tun.Manager, svcMgr *service.
 	h.HandleFunc("/api/tunnel/quality", authMgr.RequireAuth(tunnel.Quality(mgr)))
 	h.HandleFunc("/api/tunnel/probe", authMgr.RequireAuth(tunnel.Probe(mgr)))
 	h.HandleFunc("/api/tunnel/probe_history", authMgr.RequireAuth(tunnel.ProbeHistory(mgr)))
+	h.HandleFunc("GET /api/tunnel/probe_overview", authMgr.RequireAuth(tunnel.ProbeOverview(mgr)))
 	h.HandleFunc("/api/tunnel/bandwidth", authMgr.RequireAuth(tunnel.Bandwidth(mgr)))
 	h.HandleFunc("/api/tunnel/mtr/stream", authMgr.RequireAuth(tunnel.MTRStream(mgr)))
 
@@ -93,6 +94,7 @@ func Register(assets embed.FS, listen string, mgr *tun.Manager, svcMgr *service.
 
 	// Route tag smartrouting（智能路由-入口 input 模式，透明转发）
 	h.HandleFunc("/api/route_input/list", authMgr.RequireAuth(routectl.List(mgr, tun.RouteModeInput, version)))
+	h.HandleFunc("GET /api/route_input/probe_overview", authMgr.RequireAuth(routectl.ProbeOverview(mgr)))
 	h.HandleFunc("/api/route_input/create", authMgr.RequireAuth(routectl.Create(mgr, tun.RouteModeInput)))
 	h.HandleFunc("/api/route_input/edit", authMgr.RequireAuth(routectl.Edit(mgr, tun.RouteModeInput)))
 	h.HandleFunc("/api/route_input/delete", authMgr.RequireAuth(routectl.Delete(mgr, tun.RouteModeInput)))

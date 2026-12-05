@@ -2,6 +2,7 @@ package tun
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -64,11 +65,30 @@ func TestRouteQualitySwitchRules(t *testing.T) {
 		if q.current != "a" {
 			t.Fatal("冷却期间不应普通切换")
 		}
-		for i := 0; i < 3; i++ {
-			qualityRound(q, routeProbeFailed, routeProbeNormal, now.Add(time.Duration(21+i)*time.Second))
+		qualityRound(q, routeProbeFailed, routeProbeNormal, now.Add(21*time.Second))
+		if q.current != "a" {
+			t.Fatal("默认未到两次失败不能故障切换")
 		}
+		qualityRound(q, routeProbeFailed, routeProbeNormal, now.Add(22*time.Second))
 		if q.current != "b" || !strings.Contains(q.log.list()[0].Reason, "故障切换") {
 			t.Fatal("故障切换应绕过冷却")
+		}
+	})
+	t.Run("入口冷却控制质量切换", func(t *testing.T) {
+		q, now := qualityMonitorForTest(t)
+		cooldown := 30
+		q.cfg.Quality.SwitchCooldownSec = &cooldown
+		q.lastSwitch = now
+		for i := 0; i < 20; i++ {
+			qualityRound(q, routeProbeSlow, routeProbeNormal, now.Add(time.Duration(i)*time.Second))
+		}
+		qualityRound(q, routeProbeSlow, routeProbeNormal, now.Add(29*time.Second))
+		if q.current != "a" {
+			t.Fatal("冷却期间应保持当前首选")
+		}
+		qualityRound(q, routeProbeSlow, routeProbeNormal, now.Add(30*time.Second))
+		if q.current != "b" {
+			t.Fatal("入口冷却结束后应允许质量切换")
 		}
 	})
 	t.Run("备用需两次正常", func(t *testing.T) {
@@ -106,6 +126,34 @@ func TestRouteQualitySwitchRules(t *testing.T) {
 			t.Fatal("应切到已恢复备用")
 		}
 	})
+}
+
+func TestRouteConfiguredFaultSwitchThresholds(t *testing.T) {
+	for _, policy := range []string{"priority", "quality"} {
+		t.Run(policy, func(t *testing.T) {
+			q, now := qualityMonitorForTest(t)
+			q.cfg.Policy = policy
+			q.cfg.Quality.FailoverFailures, q.cfg.Quality.RecoverySuccesses = 4, 3
+			q.lastSwitch = now
+			for i := 0; i < 3; i++ {
+				qualityRound(q, routeProbeFailed, routeProbeNormal, now.Add(time.Duration(i)*time.Second))
+			}
+			if q.current != "a" {
+				t.Fatal("应等待入口配置的失败次数")
+			}
+			qualityRound(q, routeProbeFailed, routeProbeSlow, now.Add(3*time.Second))
+			for i := 4; i < 6; i++ {
+				qualityRound(q, routeProbeFailed, routeProbeNormal, now.Add(time.Duration(i)*time.Second))
+			}
+			if q.current != "a" {
+				t.Fatal("应等待入口配置的备用连续正常次数")
+			}
+			qualityRound(q, routeProbeFailed, routeProbeNormal, now.Add(6*time.Second))
+			if q.current != "b" {
+				t.Fatal("达到入口配置的故障转移条件后应立即切换")
+			}
+		})
+	}
 }
 
 func TestRouteQualitySelectorAndLifecycle(t *testing.T) {
@@ -164,7 +212,7 @@ func TestRouteQualityConfigAndPersistence(t *testing.T) {
 	if err := base.validateBasic(); err != nil {
 		t.Fatal(err)
 	}
-	if base.Quality.DownloadBytes != 16384 || base.Quality.IntervalSec != 30 {
+	if base.Quality.DownloadBytes != 16384 || base.Quality.IntervalSec != 30 || base.Quality.FailoverFailures != 2 || base.Quality.RecoverySuccesses != 2 || base.Quality.SwitchCooldownSec == nil || *base.Quality.SwitchCooldownSec != 60 {
 		t.Fatal("默认值错误")
 	}
 	for name, change := range map[string]func(*RouteConfig){
@@ -176,6 +224,9 @@ func TestRouteQualityConfigAndPersistence(t *testing.T) {
 		"间隔过短":   func(c *RouteConfig) { c.Quality.IntervalSec = 1 },
 		"非法状态":   func(c *RouteConfig) { c.Quality.ConnectivityStatus = 500 },
 		"超时关系":   func(c *RouteConfig) { c.Quality.NormalMS = 6000 },
+		"负数失败次数": func(c *RouteConfig) { c.Quality.FailoverFailures = -1 },
+		"负数恢复次数": func(c *RouteConfig) { c.Quality.RecoverySuccesses = -1 },
+		"负数冷却":   func(c *RouteConfig) { seconds := -1; c.Quality.SwitchCooldownSec = &seconds },
 		"出口模式":   func(c *RouteConfig) { c.Mode = RouteModeOutput; c.Listen = "tcp@127.0.0.1:0" },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -192,11 +243,14 @@ func TestRouteQualityConfigAndPersistence(t *testing.T) {
 	m.tunDir = t.TempDir()
 	base.Quality.DownloadURL = "https://download.example.com/probe.bin"
 	base.Quality.ConnectivityURL = "https://check.example.com/ok"
+	base.Quality.FailoverFailures, base.Quality.RecoverySuccesses = 5, 4
+	seconds := 0
+	base.Quality.SwitchCooldownSec = &seconds
 	if err := m.AddRoute(base, true); err != nil {
 		t.Fatal(err)
 	}
 	cfgs, err := loadAllRouteFile(m.tunDir)
-	if err != nil || len(cfgs) != 1 || cfgs[0].Quality != base.Quality {
+	if err != nil || len(cfgs) != 1 || !reflect.DeepEqual(cfgs[0].Quality, base.Quality) {
 		t.Fatalf("持久化失败: %+v %v", cfgs, err)
 	}
 	if err := m.RemoveRoute("quality"); err != nil {

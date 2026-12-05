@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/0990/gotun/pkg/probehistory"
@@ -47,6 +48,53 @@ func (m *Manager) ProbeHistoryTimeline(ctx context.Context, filter probehistory.
 		return probehistory.Timeline{}, errors.New("探测历史尚未启用")
 	}
 	return m.history.Timeline(ctx, filter)
+}
+
+func (m *Manager) RecentProbeOverview(ctx context.Context) (probehistory.Overview, error) {
+	if m.history == nil {
+		return probehistory.Overview{}, errors.New("探测历史尚未启用")
+	}
+	overview, err := m.history.RecentOverview(ctx, time.Now())
+	if err != nil {
+		return overview, err
+	}
+
+	m.lock.RLock()
+	defer m.lock.RUnlock()
+	current := make(map[string]bool, len(m.services))
+	for _, service := range m.services {
+		current[service.Cfg().UUID] = true
+	}
+	for uuid := range overview.Tunnels {
+		if !current[uuid] {
+			delete(overview.Tunnels, uuid)
+		}
+	}
+	// 入口启停后依然显示配置来源，区分没有探测样本和未加入完整链路入口。
+	for _, route := range m.routes {
+		if !route.cfg.usesFullPathProbe() {
+			continue
+		}
+		for _, member := range route.cfg.Members {
+			service := m.services[member]
+			if service == nil {
+				continue
+			}
+			uuid := service.Cfg().UUID
+			entry := overview.Tunnels[uuid]
+			if entry == nil {
+				entry = &probehistory.TunnelOverview{}
+				overview.Tunnels[uuid] = entry
+			}
+			if !slices.Contains(entry.Entrances, route.cfg.Name) {
+				entry.Entrances = append(entry.Entrances, route.cfg.Name)
+			}
+		}
+	}
+	for _, entry := range overview.Tunnels {
+		slices.Sort(entry.Entrances)
+	}
+	return overview, nil
 }
 
 func (m *Manager) recordProbeHistory(record probehistory.Record) {

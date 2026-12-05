@@ -164,4 +164,27 @@ func TestProbeHistoryTimelineForRouteMember(t *testing.T) {
 		t.Fatalf("明细应使用相同的入口范围：%+v", page)
 	}
 	request("view=timeline&route_uuid=route-a&member=legacy", 404, nil)
+
+	// 列表只聚合最近十分钟，并补充仍在配置中的入口。
+	record("member-id", "route-a", "route", "failed", time.Now().Add(-time.Minute))
+	record("deleted-id", "", "frame", "normal", time.Now().Add(-time.Minute))
+	if err := w.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	resp := httptest.NewRecorder()
+	ProbeOverview(mgr)(resp, httptest.NewRequest("GET", "/api/tunnel/probe_overview", nil))
+	var overview struct {
+		Code int                   `json:"code"`
+		Data probehistory.Overview `json:"data"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &overview); err != nil || overview.Code != 200 {
+		t.Fatalf("列表探测图查询失败：%s %v", resp.Body.String(), err)
+	}
+	entry := overview.Data.Tunnels["member-id"]
+	if entry == nil || len(entry.Route) != 1 || entry.Route[0].Status != "failed" || len(entry.Frame) != 0 || len(entry.Entrances) != 2 {
+		t.Fatalf("列表应显示近期探测和两个已配置入口：%+v", entry)
+	}
+	if len(overview.Data.Tunnels) != 1 {
+		t.Fatalf("旧版单跳入口及已删除隧道不应出现在列表探测数据中：%+v", overview.Data.Tunnels)
+	}
 }

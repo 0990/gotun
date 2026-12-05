@@ -1,0 +1,216 @@
+<template>
+    <div class="g-probe-overview" @focusout="clearFocus">
+        <div v-if="selection" class="g-route-probe-current">
+            <span class="g-preferred">当前首选</span>
+            <strong :title="currentMember">{{ currentMember }}</strong>
+            <button v-if="latestSwitch" class="g-btn-link g-route-probe-switch" @click="$emit('switch-log')">
+                最近切换 <strong :title="timeText(latestSwitch.at_ms).replace('T', ' ')">{{ timeText(latestSwitch.at_ms).slice(11) }}</strong>
+            </button>
+        </div>
+        <div v-if="overview" class="g-probe-pair">
+            <template v-for="track in chartTracks">
+                <div :key="track.kind + '-label'" class="g-probe-caption">
+                    {{ track.label }}
+                    <span v-if="!selection && track.kind === 'route' && entrances.length" class="g-probe-source" :title="entrances.join('、')">{{ entranceLabel }}</span>
+                </div>
+                <div :key="track.kind" class="g-probe-strip" :class="'g-probe-' + track.kind" :style="track.style"
+                    role="group" tabindex="0" :aria-label="name + ' ' + track.label + '，方向键查看时段'"
+                    @pointermove="pointAt($event)" @pointerleave="clearPointer" @click="pointAt($event)"
+                    @focus="focusTrack" @keydown.left.prevent="moveBucket(-1)" @keydown.right.prevent="moveBucket(1)"
+                    @keydown.esc="activeIndex = -1">
+                    <template v-if="track.kind === 'selection'">
+                        <span v-for="band in memberBands" :key="band.key" class="g-probe-member-band" :class="band.color" :style="band.style">{{ band.label }}</span>
+                    </template>
+                    <span v-if="track.emptyLabel" class="g-probe-empty-label">{{ track.emptyLabel }}</span>
+                    <span v-for="(event, index) in switches" :key="'switch-' + index" class="g-probe-switch-marker" :style="{ left: percentAt(event.at_ms) + '%' }"></span>
+                    <span v-if="activeIndex >= 0" class="g-probe-marker" :style="markerStyle"></span>
+                </div>
+            </template>
+            <div class="g-probe-ticks" aria-hidden="true">
+                <span v-for="(tick, index) in ticks" :key="index">{{ tick }}</span>
+            </div>
+        </div>
+        <span v-else class="g-subtext">{{ unavailable ? '探测图暂不可用' : '正在读取探测记录…' }}</span>
+        <div v-if="overview && activeIndex >= 0" class="g-probe-tooltip" :aria-live="keyboard ? 'polite' : 'off'">
+            <div class="g-probe-tooltip-heading">
+                <strong>{{ activeTime }}</strong>
+                <button type="button" class="g-probe-tooltip-close" aria-label="收起时段详情" @click="dismissDetails">收起</button>
+            </div>
+            <div v-if="selection" class="g-probe-reading"><span>首选隧道</span><span>{{ activeOwners }}</span></div>
+            <div v-for="track in tracks" :key="track.kind" class="g-probe-reading">
+                <span>{{ track.label }}</span>
+                <span v-if="!track.buckets[activeIndex].results.length">无记录</span>
+                <span v-for="result in track.buckets[activeIndex].results" :key="result.id" class="g-probe-reading-result">
+                    <i class="g-probe-swatch" :class="'g-probe-color-' + result.id"></i>{{ result.label }} {{ result.count }} 次
+                </span>
+            </div>
+            <div v-for="(event, index) in activeSwitches" :key="index" class="g-probe-switch-detail">
+                <strong>{{ timeText(event.at_ms).slice(11) }} {{ event.from || '无' }} → {{ event.to || '无' }}</strong>
+                <span>{{ event.reason }}</span>
+            </div>
+        </div>
+    </div>
+</template>
+<script type="text/javascript">
+const bucketCount = 60;
+// 同一格保留各状态的计数，颜色按影响最重的结果显示。
+const results = [
+    { id: "failed", label: "失败" },
+    { id: "common_failure", label: "共同失败" },
+    { id: "slow", label: "慢" },
+    { id: "normal", label: "正常" },
+];
+
+function timeText(ms) {
+    return new Date(ms + 8 * 3600000).toISOString().slice(0, 19);
+}
+
+function trackStyle(buckets) {
+    const stops = [];
+    let start = 0;
+    for (let index = 1; index <= buckets.length; index++) {
+        if (index < buckets.length && buckets[index].color === buckets[start].color) continue;
+        const color = "var(--g-probe-" + buckets[start].color + ") ";
+        stops.push(color + (start / bucketCount * 100) + "%", color + (index / bucketCount * 100) + "%");
+        start = index;
+    }
+    return { "--g-probe-fill": "linear-gradient(to right, " + stops.join(", ") + ")" };
+}
+
+module.exports = {
+    props: {
+        name: String, overview: Object, series: Object, unavailable: Boolean,
+        selection: Boolean, members: Array, preferred: String, disabled: Boolean,
+        fullPath: { type: Boolean, default: true },
+    },
+    data: function () {
+        return { bucketCount, activeIndex: -1, keyboard: false, activeTrack: null };
+    },
+    computed: {
+        entrances: function () {
+            return this.series ? this.series.entrances || [] : [];
+        },
+        entranceLabel: function () {
+            return this.entrances.length > 1 ? this.entrances.length + " 个入口" : this.entrances[0];
+        },
+        currentMember: function () {
+            if (this.disabled) return "入口已停用";
+            return (this.series ? this.series.current : this.preferred) || "无可用隧道";
+        },
+        segments: function () {
+            return this.selection && this.series ? this.series.segments || [] : [];
+        },
+        switches: function () {
+            if (!this.selection || !this.series) return [];
+            return (this.series.switches || []).filter(event => event.from !== event.to &&
+                (event.from || this.segments.some(segment => segment.until_ms === event.at_ms)));
+        },
+        latestSwitch: function () {
+            return this.switches[this.switches.length - 1];
+        },
+        memberBands: function () {
+            const names = [...new Set(this.members || [])];
+            return this.segments.map(segment => {
+                if (segment.member && !names.includes(segment.member)) names.push(segment.member);
+                const index = names.indexOf(segment.member);
+                const left = this.percentAt(segment.since_ms);
+                const width = this.percentAt(segment.until_ms) - left;
+                return { key: segment.since_ms, style: { left: left + "%", width: width + "%" },
+                    color: index >= 0 ? "g-probe-member-color-" + (index % 4) : "",
+                    label: segment.member ? (index + 1) + " · " + segment.member : "无可用隧道" };
+            });
+        },
+        tracks: function () {
+            if (!this.overview) return [];
+            return [{ kind: "frame", label: "帧探测" }, { kind: "route", label: "完整链路探测" }].map(track => {
+                const counts = Array.from({ length: bucketCount }, () => ({}));
+                for (const bucket of (this.series && this.series[track.kind]) || []) counts[bucket.index][bucket.status] = bucket.count;
+                const buckets = counts.map(cell => {
+                    const observed = results.filter(result => cell[result.id] > 0)
+                        .map(result => ({ ...result, count: cell[result.id] }));
+                    return { results: observed, color: observed.length ? observed[0].id : "empty" };
+                });
+                const missingRoute = track.kind === "route" && (this.selection ? !this.fullPath : !this.entrances.length);
+                const emptyLabel = buckets.some(bucket => bucket.results.length) ? "" :
+                    (missingRoute ? (this.selection ? "旧版单跳入口" : "未参与完整链路探测") : "暂无探测记录");
+                return { ...track, buckets, emptyLabel, style: trackStyle(buckets) };
+            });
+        },
+        chartTracks: function () {
+            if (!this.selection) return this.tracks;
+            return [{ kind: "selection", label: "首选隧道", emptyLabel: this.segments.length ? "" : "暂无首选记录" }, ...this.tracks];
+        },
+        ticks: function () {
+            const { since_ms: since, until_ms: until } = this.overview;
+            return [since, (since + until) / 2, until].map(at => timeText(at).slice(11, 16));
+        },
+        activeTime: function () {
+            const [from, to] = this.activeRange;
+            const start = timeText(from);
+            const end = timeText(to);
+            const sameDay = start.slice(0, 10) === end.slice(0, 10);
+            return start.replace("T", " ") + " – " + (sameDay ? end.slice(11) : end.replace("T", " "));
+        },
+        activeRange: function () {
+            const { since_ms: since, step_ms: step } = this.overview;
+            const start = since + this.activeIndex * step;
+            return [start, start + step];
+        },
+        activeOwners: function () {
+            const [start, end] = this.activeRange;
+            const labels = [];
+            let cursor = start;
+            for (const segment of this.segments) {
+                if (segment.until_ms <= start || segment.since_ms >= end) continue;
+                if (segment.since_ms > cursor) labels.push("未知");
+                labels.push(segment.member || "无可用隧道");
+                cursor = segment.until_ms;
+            }
+            if (cursor < end) labels.push("未知");
+            return labels.join(" → ");
+        },
+        activeSwitches: function () {
+            const [start, end] = this.activeRange;
+            return this.switches.filter(event => event.at_ms >= start && event.at_ms < end);
+        },
+        markerStyle: function () {
+            return { left: (this.activeIndex / bucketCount * 100) + "%", width: (100 / bucketCount) + "%" };
+        },
+    },
+    methods: {
+        timeText: timeText,
+        percentAt: function (at) {
+            const { since_ms: start, until_ms: end } = this.overview;
+            return Math.max(0, Math.min(100, (at - start) / (end - start) * 100));
+        },
+        selectBucket: function (index, keyboard) {
+            this.activeIndex = Math.max(0, Math.min(bucketCount - 1, index));
+            this.keyboard = keyboard;
+        },
+        focusTrack: function (event) {
+            this.activeTrack = event.currentTarget;
+            this.selectBucket(bucketCount - 1, true);
+        },
+        pointAt: function (event) {
+            // 手指滑过时间图时保留页面的正常纵向滚动，点按后再打开详情。
+            if (event.type === "pointermove" && event.pointerType === "touch") return;
+            this.activeTrack = event.currentTarget;
+            const rect = this.activeTrack.getBoundingClientRect();
+            this.selectBucket(Math.floor((event.clientX - rect.left) / rect.width * bucketCount), false);
+        },
+        moveBucket: function (step) {
+            this.selectBucket(this.activeIndex < 0 ? bucketCount - 1 : this.activeIndex + step, true);
+        },
+        clearPointer: function (event) {
+            if (event.pointerType !== "touch" && !this.keyboard) this.activeIndex = -1;
+        },
+        clearFocus: function (event) {
+            if (!this.$el.contains(event.relatedTarget)) this.activeIndex = -1;
+        },
+        dismissDetails: function () {
+            if (this.activeTrack) this.activeTrack.focus({ preventScroll: true });
+            this.activeIndex = -1;
+        },
+    },
+};
+</script>

@@ -24,18 +24,51 @@ func TestRoutePriorityFullPathSwitchRules(t *testing.T) {
 			t.Fatal("优先级策略应采集同样的指标，但不能因慢请求择优切换")
 		}
 	})
-	t.Run("三次故障转移且绕过冷却", func(t *testing.T) {
+	t.Run("默认两次故障转移且绕过冷却", func(t *testing.T) {
 		q, now := priorityMonitorForTest(t)
 		q.lastSwitch = now
-		for i := 0; i < 2; i++ {
-			qualityRound(q, routeProbeFailed, routeProbeNormal, now.Add(time.Duration(i)*time.Second))
-			if q.current != "a" {
-				t.Fatal("不足三次失败不能故障转移")
-			}
+		qualityRound(q, routeProbeFailed, routeProbeNormal, now)
+		if q.current != "a" {
+			t.Fatal("一次失败不能故障转移")
 		}
-		qualityRound(q, routeProbeFailed, routeProbeNormal, now.Add(2*time.Second))
+		qualityRound(q, routeProbeFailed, routeProbeNormal, now.Add(time.Second))
 		if q.current != "b" || !strings.Contains(q.log.list()[0].Reason, "故障转移") {
-			t.Fatal("三次故障且备用连续正常应转移，不必等窗口满或冷却")
+			t.Fatal("两次故障且备用连续正常应转移，不必等窗口满或冷却")
+		}
+	})
+	t.Run("回切使用入口的正常次数和冷却时间", func(t *testing.T) {
+		q, now := priorityMonitorForTest(t)
+		cooldown := 20
+		q.cfg.Quality.SwitchCooldownSec = &cooldown
+		q.cfg.Quality.RecoverySuccesses = 4
+		q.current, q.lastSwitch = "b", now
+		for _, seconds := range []int{1, 2, 3, 19} {
+			qualityRound(q, routeProbeNormal, routeProbeNormal, now.Add(time.Duration(seconds)*time.Second))
+		}
+		if q.current != "b" {
+			t.Fatal("回切必须遵守入口冷却时间")
+		}
+		qualityRound(q, routeProbeSlow, routeProbeNormal, now.Add(20*time.Second))
+		for _, seconds := range []int{21, 22, 23} {
+			qualityRound(q, routeProbeNormal, routeProbeNormal, now.Add(time.Duration(seconds)*time.Second))
+		}
+		if q.current != "b" {
+			t.Fatal("回切必须达到入口的连续正常次数")
+		}
+		qualityRound(q, routeProbeNormal, routeProbeNormal, now.Add(24*time.Second))
+		if q.current != "a" || !strings.Contains(q.log.list()[0].Reason, "冷却已满 20 秒") {
+			t.Fatal("达到入口配置的条件后应回切并记录冷却时间")
+		}
+	})
+	t.Run("零秒冷却允许在满足恢复次数后回切", func(t *testing.T) {
+		q, now := priorityMonitorForTest(t)
+		cooldown := 0
+		q.cfg.Quality.SwitchCooldownSec = &cooldown
+		q.current, q.lastSwitch = "b", now
+		qualityRound(q, routeProbeNormal, routeProbeNormal, now)
+		qualityRound(q, routeProbeNormal, routeProbeNormal, now.Add(time.Second))
+		if q.current != "a" {
+			t.Fatal("零秒冷却应允许立即回切")
 		}
 	})
 	t.Run("备用慢和一次正常不能转移", func(t *testing.T) {
@@ -208,7 +241,7 @@ func TestRoutePriorityLegacyMigration(t *testing.T) {
 				t.Fatalf("升级结果错误：%+v", got)
 			}
 			if tc.wantMode == RouteProbeFullPath {
-				if got.Quality.IntervalSec != 30 {
+				if got.Quality.IntervalSec != 30 || got.Quality.FailoverFailures != 2 || got.Quality.RecoverySuccesses != 2 || got.Quality.SwitchCooldownSec == nil || *got.Quality.SwitchCooldownSec != 60 {
 					t.Fatal("应补齐完整链路探测默认值")
 				}
 				return
