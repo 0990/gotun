@@ -1,15 +1,17 @@
 <template>
     <div class="lq">
         <div class="g-page-heading">
-            <div><div class="g-eyebrow">NETWORK / QUALITY</div><h1>线路质量</h1>
-                <p>实时指标取近 5 分钟。勾选隧道，对齐查看延迟和卡顿。</p></div>
+            <div><router-link class="lq-back" to="/tunnel/list">‹ 返回隧道管理</router-link>
+                <h1>{{ focused ? '隧道质量详情' : '隧道质量对比' }}</h1>
+                <p>{{ focused ? '当前隧道的 Echo、分段延迟与历史事件。' : '勾选最多 4 条隧道，对齐查看延迟和卡顿。' }} 统计窗口为近 5 分钟。</p></div>
             <div class="lq-actions">
+                <button v-if="focused" class="g-btn" @click="focused=false">对比其他隧道</button>
                 <a class="g-btn" href="/link-guide.html" target="_blank" rel="noopener">指标说明书 ↗</a>
                 <button class="g-btn" :disabled="loading" @click="refresh(true)">刷新</button>
             </div>
         </div>
         <div class="lq-bar">
-            <input type="search" v-model.trim="query" class="ivu-input" placeholder="搜索隧道或分组" aria-label="搜索隧道或分组">
+            <input v-if="!focused" type="search" v-model.trim="query" class="ivu-input" placeholder="搜索隧道或分组" aria-label="搜索隧道或分组">
             <label><input type="checkbox" v-model="auto"> 每 10 秒刷新</label>
             <span>{{ updated ? '更新于 ' + clock(updated) : '等待更新' }}</span>
         </div>
@@ -17,10 +19,10 @@
         <section class="g-panel lq-panel lq-list">
             <div class="lq-scroll">
                 <table>
-                    <thead><tr><th>隧道 / 分组</th><th>协议</th><th>端到端状态</th><th>P50 / P95 / P99</th><th>抖动</th><th>超时 / 样本</th><th>卡顿 / 累计</th><th>最长卡顿</th><th>单跳 P95</th></tr></thead>
+                    <thead><tr><th>隧道 / 分组</th><th>协议</th><th>Echo 端到端</th><th>P50 / P95 / P99</th><th>抖动</th><th>超时 / 样本</th><th>卡顿 / 累计</th><th>最长卡顿</th><th>单跳 P95</th></tr></thead>
                     <tbody>
                         <tr v-for="r in visible" :key="r.uuid" :class="{picked:selected.includes(r.uuid)}">
-                            <td><label><input type="checkbox" v-model="selected" :value="r.uuid" :disabled="selected.length >= 4 && !selected.includes(r.uuid)"> {{ r.name }}</label>
+                            <td><label><input v-if="!focused" type="checkbox" v-model="selected" :value="r.uuid" :disabled="selected.length >= 4 && !selected.includes(r.uuid)"> {{ r.name }}</label>
                                 <div class="lq-sub">{{ r.group || '未分组' }} · <router-link :to="{path:'/tunnel/edit',query:{name:r.name}}">配置</router-link></div></td>
                             <td>{{ r.network }}</td>
                             <td><span class="lq-state" :class="state(r)[1]">{{ state(r)[0] }}</span></td>
@@ -38,8 +40,8 @@
             <p v-if="!visible.length" class="lq-empty">{{ loading ? '正在加载…' : '没有匹配的隧道' }}</p>
         </section>
 
-        <div class="lq-heading"><h2>分段与业务体验</h2><span>可同时对比 4 条隧道 · 时间均为北京时间</span></div>
-        <p v-if="!picked.length" class="lq-empty">请勾选上方隧道查看详情。</p>
+        <div class="lq-heading"><h2>分段与业务体验</h2><span>时间均为北京时间</span></div>
+        <p v-if="!focused && !picked.length" class="lq-empty">请勾选上方隧道查看详情。</p>
         <div class="lq-cards">
             <article class="g-panel lq-card" v-for="r in picked" :key="r.uuid">
                 <h3>{{ r.name }} <small>{{ r.network }}</small></h3>
@@ -90,6 +92,7 @@
             </table></div>
             <p v-else class="lq-empty">当前区间无已结束的卡顿事件。</p>
         </section>
+        <template v-if="!focused">
         <div class="lq-heading"><h2>选路评估</h2>
             <select v-if="routes.length" v-model="routeID" aria-label="选择路由入口" class="ivu-input"><option v-for="r in routes" :key="r.uuid" :value="r.uuid">{{ r.name }}</option></select>
         </div>
@@ -104,6 +107,7 @@
                 </tr></tbody>
             </table></div>
         </section>
+        </template>
     </div>
 </template>
 <script>
@@ -112,13 +116,14 @@ module.exports = {
         return {
             rows:[], routes:[], routeID:"", decisions:[], histories:{}, selected:[], query:"", updated:0, loading:false, error:"", hint:"",
             auto:true, timer:null, windowSize:"10m", token:0, decisionToken:0,
-            labels:{echo:"端到端", first:"新连接首包", hop:"本地单跳", remote:"下游单跳", dns:"DNS"},
+            focused:!!this.$route.query.uuid,
+            labels:{echo:"Echo 端到端", first:"新连接首包", hop:"本地单跳", remote:"下游单跳", dns:"DNS"},
             status:{normal:"正常",slow:"慢",failed:"失败",common_failure:"共同失败"},
             windows:[["10m","近 10 分钟"],["1h","近 1 小时"],["24h","近 24 小时"],["7d","近 7 天"],["30d","近 30 天"]]
         };
     },
     computed:{
-        visible(){return this.rows.filter(r=>(r.name+" "+r.group).toLowerCase().includes(this.query.toLowerCase()));},
+        visible(){return this.focused ? this.picked : this.rows.filter(r=>(r.name+" "+r.group).toLowerCase().includes(this.query.toLowerCase()));},
         picked(){return this.rows.filter(r=>this.selected.includes(r.uuid));},
         base(){return Object.values(this.histories)[0]||{};},
         step(){return this.base.step||10000;},start(){return this.base.since||0;},end(){return this.base.until||0;},
@@ -149,7 +154,9 @@ module.exports = {
             return list.sort((a,b)=>b.at-a.at);
         }
     },
-    watch:{selected(){this.loadHistory();},windowSize(){this.loadHistory();},routeID(){this.loadDecisions();}},
+    watch:{selected(){this.loadHistory();},windowSize(){this.loadHistory();},routeID(){this.loadDecisions();},
+        focused(value){if(!value)this.refresh(true);}
+    },
     methods:{
         clock(t){return new Date(t+28800000).toISOString().slice(5,19).replace("T"," ");},
         duration(ms){return ms<1000?ms+" ms":(ms/1000).toFixed(1)+" s";},
@@ -176,11 +183,14 @@ module.exports = {
             if(this.loading)return;
             this.loading=true;this.error="";
             try{
-                const [rows,routes]=await Promise.all([this.request("/api/link/list"),this.axios.post("/api/route_input/list",{})]);
-                this.rows=rows||[];this.routes=routes.data.data.list||[];
-                if(!this.routes.some(r=>r.uuid===this.routeID))this.routeID=(this.routes[0]||{}).uuid||"";
-                else await this.loadDecisions();
-                if(!this.updated)this.selected=this.rows.filter(r=>r.series.echo).slice(0,2).map(r=>r.uuid);
+                this.rows=await this.request("/api/link/list")||[];
+                if(!this.focused){
+                    const routes=await this.axios.post("/api/route_input/list",{});
+                    this.routes=routes.data.data.list||[];
+                    if(!this.routes.some(r=>r.uuid===this.routeID))this.routeID=(this.routes.find(r=>r.quality && r.quality.link_mode)||this.routes[0]||{}).uuid||"";
+                    else await this.loadDecisions();
+                }
+                if(!this.updated)this.selected=this.focused ? [this.$route.query.uuid] : this.rows.filter(r=>r.series.echo).slice(0,2).map(r=>r.uuid);
                 else if(force || this.windowSize==="10m" || this.windowSize==="1h")await this.loadHistory(true);
                 this.updated=Date.now();
             }catch(e){this.error=e.message;}finally{this.loading=false;}
@@ -209,6 +219,7 @@ module.exports = {
 </script>
 <style>
 .lq{font-variant-numeric:tabular-nums;color:var(--g-text,#203831);font-size:13px}
+.lq-back{display:inline-block;margin-bottom:6px;font-size:13px;font-weight:600}
 .lq-actions,.lq-bar,.lq-heading,.lq-key,.lq-data,.lq-axis,.lq-lane>div{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .lq-bar{margin:12px 0 16px}.lq-bar .ivu-input{max-width:245px}.lq-heading .ivu-input{width:180px;max-width:100%}
 .lq-heading,.lq-data,.lq-axis,.lq-lane>div{justify-content:space-between}

@@ -54,16 +54,27 @@ func (m *Manager) RecentProbeOverview(ctx context.Context) (probehistory.Overvie
 	if m.history == nil {
 		return probehistory.Overview{}, errors.New("探测历史尚未启用")
 	}
-	overview, err := m.history.RecentOverview(ctx, time.Now())
+	// 对齐高频探测的自然十秒桶，避免同一格中不同探测的时间边界错开。
+	now := time.Now()
+	overview, err := m.history.RecentOverview(ctx, now.Truncate(10*time.Second))
 	if err != nil {
 		return overview, err
 	}
 
-	m.lock.RLock()
-	defer m.lock.RUnlock()
-	current := make(map[string]bool, len(m.services))
-	for _, service := range m.services {
-		current[service.Cfg().UUID] = true
+	services := m.AllService()
+	current := make(map[string]bool, len(services))
+	for _, service := range services {
+		uuid := service.Cfg().UUID
+		current[uuid] = true
+		if server, ok := service.(*Server); ok && server.links != nil {
+			if echo := server.links.series["echo"]; echo != nil {
+				if overview.Tunnels[uuid] == nil {
+					overview.Tunnels[uuid] = &probehistory.TunnelOverview{}
+				}
+				stats := echo.Snapshot(now)
+				overview.Tunnels[uuid].EchoStats = &stats
+			}
+		}
 	}
 	for uuid := range overview.Tunnels {
 		if !current[uuid] {
@@ -71,12 +82,13 @@ func (m *Manager) RecentProbeOverview(ctx context.Context) (probehistory.Overvie
 		}
 	}
 	// 入口启停后依然显示配置来源，区分没有探测样本和未加入完整链路入口。
-	for _, route := range m.routes {
-		if !route.cfg.usesFullPathProbe() {
+	for _, route := range m.AllRoute(RouteModeInput) {
+		cfg := route.RouteCfg()
+		if !cfg.usesFullPathProbe() {
 			continue
 		}
-		for _, member := range route.cfg.Members {
-			service := m.services[member]
+		for _, member := range cfg.Members {
+			service := services[member]
 			if service == nil {
 				continue
 			}
@@ -86,8 +98,8 @@ func (m *Manager) RecentProbeOverview(ctx context.Context) (probehistory.Overvie
 				entry = &probehistory.TunnelOverview{}
 				overview.Tunnels[uuid] = entry
 			}
-			if !slices.Contains(entry.Entrances, route.cfg.Name) {
-				entry.Entrances = append(entry.Entrances, route.cfg.Name)
+			if !slices.Contains(entry.Entrances, cfg.Name) {
+				entry.Entrances = append(entry.Entrances, cfg.Name)
 			}
 		}
 	}

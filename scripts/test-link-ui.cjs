@@ -57,7 +57,40 @@ async function main(){
             await new Promise(r=>setTimeout(r,100));
         }
         await page.goto(base+"/#/tunnel/list");
-        await page.getByRole("button",{name:"线路质量",exact:true}).click();
+        await page.getByRole("link",{name:"质量对比",exact:true}).waitFor();
+        const table=page.locator(".g-tunnel-table");
+        await table.locator(".g-probe-echo").first().waitFor();
+        // 先等自然十秒桶落盘，再点击真实的手动刷新按钮。
+        const ready=overview=>["tcp","udp"].every(id=>overview.tunnels[id]?.echo?.length && overview.tunnels[id].echo_stats.count>0);
+        const deadline=Date.now()+20000;
+        while(!ready((await (await fetch(base+"/api/tunnel/probe_overview")).json()).data)){
+            assert.ok(Date.now()<deadline,"十秒聚合未到达隧道列表");
+            await page.waitForTimeout(500);
+        }
+        const [updated]=await Promise.all([page.waitForResponse("**/api/tunnel/probe_overview"),
+            page.getByRole("button",{name:"刷新列表",exact:true}).click()]);
+        assert.ok(ready((await updated.json()).data),"手动刷新未取到真实 Echo 时段");
+        await page.locator(".g-tunnel-table .g-probe-echo .g-probe-empty-label").first().waitFor({state:"hidden"});
+        await table.getByText("往返丢包",{exact:false}).waitFor();
+        assert.equal(await table.locator(".g-probe-echo").count(),2);
+        assert.equal(await table.locator(".g-probe-route").count(),0);
+        assert.equal(await table.locator(".g-probe-frame").count(),0);
+        for (const width of [1360,390,320]){
+            await page.setViewportSize({width,height:930});
+            await page.waitForTimeout(150);
+            assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"隧道溢出 "+width);
+            if(process.env.ADMIN_UI_SCREENSHOTS)await page.screenshot({path:path.join(process.env.ADMIN_UI_SCREENSHOTS,"tunnel-echo-"+width+".png"),fullPage:true});
+        }
+        await page.getByRole("link",{name:"udp 质量详情",exact:true}).click();
+        await page.getByText("隧道质量详情",{exact:true}).waitFor();
+        await page.locator(".lq-card h3").first().waitFor();
+        assert.equal(await page.locator(".lq-card h3").count(),1);
+        assert.match(await page.locator(".lq-card h3").first().innerText(),/udp/);
+        await page.getByRole("button",{name:"对比其他隧道",exact:true}).click();
+        await page.locator(".lq-list tbody tr").filter({hasText:"tcp"}).getByRole("checkbox").check();
+        await page.locator(".lq-card h3").nth(1).waitFor();
+        await page.getByText("‹ 返回隧道管理",{exact:true}).click();
+        await page.getByRole("link",{name:"质量对比",exact:true}).click();
         await page.locator(".lq-card h3").first().waitFor();
         assert.equal(await page.locator(".lq-card h3").count(),2);
         await page.waitForFunction(()=>document.querySelectorAll(".lq-lane rect").length>=2);
@@ -84,7 +117,7 @@ async function main(){
         await page.setViewportSize({width:320,height:820});
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"说明书溢出");
         assert.deepEqual(errors,[]);
-        console.log("通过：真实回环 TCP/UDP、嵌入页面、历史图、320/390/1360 布局、编辑持久化与说明书。");
+        console.log("通过：真实回环 TCP/UDP、隧道内 Echo、单条详情和跨隧道对比、嵌入页面、历史图、320/390/1360 布局、编辑持久化与说明书。");
     }finally{
         if(browser)await browser.close();
         if(proc.exitCode===null){const done=new Promise(resolve=>proc.once("exit",resolve));proc.kill();await done;}

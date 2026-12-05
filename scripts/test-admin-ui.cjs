@@ -13,6 +13,7 @@ const tunnels = [
     {
         uuid: "a",
         name: "goai_tcpmux_pw",
+        probe: { enabled: true, target: "127.0.0.1:9092" },
         disabled: false,
         status: "running",
         mode: "default",
@@ -170,6 +171,11 @@ const server = http.createServer(async (req, res) => {
                 if (failOverview) return json(res, { code: 500, msg: "探测图查询失败测试" });
                 const frame = Array.from({ length: 60 }, (_, index) => ({ index, status: "normal", count: 3 }));
                 frame.push({ index: 59, status: "failed", count: 1 });
+                const echo = Array.from({ length: 60 }, (_, index) => ({ index, status: "normal", count: 20 }));
+                for (const index of [13, 27, 40, 59]) {
+                    echo[index].count -= 2;
+                    echo.push({index, status: index === 13 ? "failed" : "slow", count: 2});
+                }
                 const route = Array.from({ length: 20 }, (_, index) => ({ index: index * 3 + 2, status: index > 16 ? "slow" : "normal", count: 1 }));
                 if (kind === "route_input") return json(res, { code: 200, data: {
                     since_ms: overviewStart, until_ms: overviewStart + 600000, step_ms: 10000,
@@ -189,7 +195,8 @@ const server = http.createServer(async (req, res) => {
                 } });
                 return json(res, { code: 200, data: {
                     since_ms: overviewStart, until_ms: overviewStart + 600000, step_ms: 10000,
-                    tunnels: { a: { frame, route, entrances: ["socks5-in", "socks5-backup"] }, b: { entrances: ["socks5-in"] } },
+                    tunnels: { a: { frame, route, echo,
+                        echo_stats: {at:overviewStart+599600,count:599,failed:2,stalls:4,p95:418}, entrances: ["socks5-in", "socks5-backup"] }, b: { entrances: ["socks5-in"] } },
                 } });
             }
             if (action === "probe_history") {
@@ -461,6 +468,14 @@ async function main() {
         const overview = page.locator(".g-desktop-table .g-probe-overview");
         const frameTrack = overview.locator(".g-probe-frame"), routeTrack = overview.locator(".g-probe-route");
         await routeTrack.waitFor();
+        const echoTrack = overview.locator(".g-probe-echo");
+        await echoTrack.waitFor();
+        assert.match(await overview.locator(".g-echo-metrics").innerText(), /418 ms/);
+        assert.match(await overview.locator(".g-echo-metrics").innerText(), /2\/599/);
+        assert.equal(await page.locator(".g-nav-link").count(),4);
+        assert.equal(await overview.getByText("Echo 端到端",{exact:true}).count(),1);
+        assert.equal(await overview.getByText("HTTPS 探测",{exact:false}).count(),1);
+        assert.equal((await echoTrack.boundingBox()).x,(await frameTrack.boundingBox()).x);
         assert.equal(await overview.locator(".g-probe-source").textContent(), "2 个入口");
         assert.deepEqual(await overview.locator(".g-probe-ticks span").allTextContents(), ["11:34", "11:39", "11:44"]);
         const frameBox = await frameTrack.boundingBox(), routeBox = await routeTrack.boundingBox();
@@ -468,6 +483,7 @@ async function main() {
         assert.match(await frameTrack.evaluate(el => getComputedStyle(el).backgroundImage), /rgb\(196, 72, 85\)/);
         assert.match(await routeTrack.evaluate(el => getComputedStyle(el).backgroundImage), /rgb\(187, 121, 28\)/);
         await frameTrack.focus();
+        await overview.locator(".g-probe-tooltip").getByText("慢 2 次", { exact: true }).waitFor();
         await overview.locator(".g-probe-tooltip").getByText("失败 1 次", { exact: true }).waitFor();
         await overview.locator(".g-probe-tooltip").getByText("正常 3 次", { exact: true }).waitFor();
         await overview.locator(".g-probe-tooltip").getByText("慢 1 次", { exact: true }).waitFor();
@@ -626,7 +642,7 @@ async function main() {
             assert.ok(label.width >= label.font * 2 && label.height < label.font * 2.5, "入口出口标签换行");
         }
         const cardProbes = page.locator(".g-card .g-card-probes").first();
-        assert.equal(await cardProbes.locator(".g-probe-strip:visible").count(), 2);
+        assert.equal(await cardProbes.locator(".g-probe-strip:visible").count(), 3);
         assert.equal(await cardProbes.locator(".g-probe-ticks:visible").count(), 1);
         await screenshot("mobile");
         await page.getByRole("button", { name: "全部 3", exact: true }).click();
@@ -635,7 +651,8 @@ async function main() {
         await page.getByRole("searchbox").fill("");
         await page.getByRole("button", { name: "已停用 1", exact: true }).click();
         assert.equal(await page.locator(".g-card").count(), 1);
-        assert.equal(await cardProbes.getByText("暂无探测记录", { exact: true }).count(), 2);
+        assert.equal(await cardProbes.getByText("暂无探测记录", { exact: true }).count(), 1);
+        await cardProbes.getByText("Echo 未开启", {exact:true}).waitFor();
         await page.getByRole("button", { name: "全部 3", exact: true }).click();
         failToggle = true;
         await page.locator(".g-card .g-switch").first().click();
@@ -912,7 +929,7 @@ async function main() {
         await overflow();
         assert.deepEqual(errors, [], "浏览器运行错误");
         console.log(
-            "通过：四个页面、9 种宽度、文字对比度与地址字号、长 IPv6、默认运行中筛选、列表双探测图/跨时区/刷新重试、入口首选隧道/切换标记/策略说明、探测状态时间图/放大/入口线路/自定义时间区间/筛选/翻页、搜索筛选、保存失败重试、真实字段、四种服务、成员排序、两种入口策略共用探测配置与切换保留、优先级状态、旧版兼容提示、启停失败回退、导入导出、克隆删除、SOCKS5 双阶段检测、MTR 关闭与探测清理。",
+            "通过：四个页面、9 种宽度、文字对比度与地址字号、长 IPv6、默认运行中筛选、隧道 Echo、单跳、HTTPS 三轨图/跨时区/刷新重试、入口首选隧道/切换标记/策略说明、探测状态时间图/放大/入口线路/自定义时间区间/筛选/翻页、搜索筛选、保存失败重试、真实字段、四种服务、成员排序、两种入口策略共用探测配置与切换保留、优先级状态、旧版兼容提示、启停失败回退、导入导出、克隆删除、SOCKS5 双阶段检测、MTR 关闭与探测清理。",
         );
     } finally {
         await browser.close();

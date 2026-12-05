@@ -76,7 +76,8 @@
             title="隧道管理"
             unit="隧道"
             @create="invokeCreate"
-            ><button class="g-btn g-desktop-action" @click="$refs.importFile.click()">
+            ><router-link class="g-btn g-compare-link" to="/link/list">质量对比</router-link>
+            <button class="g-btn g-desktop-action" @click="$refs.importFile.click()">
                 <g-icon name="import"></g-icon>导入
             </button></g-page-heading
         >
@@ -146,11 +147,11 @@
                                 <span class="g-state" :class="stateClass(row)"
                                     ><span class="g-dot"></span>{{ stateLabel(row) }}</span
                                 >
-                                <div class="g-subtext">{{ healthLabel(row.quality_status) }}</div>
+                                <div v-if="row.quality_status !== 'disabled'" class="g-subtext">{{ healthLabel(row.quality_status) }}</div>
                                 <div v-if="row.bandwidth_status === 'ok'" class="g-subtext">{{ row.bandwidth_mbps }} Mbps</div>
                             </td>
                             <td class="g-probe-status-cell">
-                                <g-probe-overview :name="row.name" :overview="probeOverview" :series="probeOverview && probeOverview.tunnels[row.uuid]" :unavailable="probeOverviewError"></g-probe-overview>
+                                <g-probe-overview :tunnel="row" :name="row.name" :overview="probeOverview" :series="probeOverview && probeOverview.tunnels[row.uuid]" :unavailable="probeOverviewError"></g-probe-overview>
                             </td>
                             <td>
                                 <span class="g-proto">{{ endpointProto(row.input) }}</span
@@ -195,10 +196,10 @@
                             </div>
                         </div>
                         <div class="g-card-probes">
-                            <g-probe-overview :name="row.name" :overview="probeOverview" :series="probeOverview && probeOverview.tunnels[row.uuid]" :unavailable="probeOverviewError"></g-probe-overview>
+                            <g-probe-overview :tunnel="row" :name="row.name" :overview="probeOverview" :series="probeOverview && probeOverview.tunnels[row.uuid]" :unavailable="probeOverviewError"></g-probe-overview>
                         </div>
                         <div class="g-card-bottom">
-                            <span class="g-subtext">{{ healthLabel(row.quality_status) }}<template v-if="row.bandwidth_status === 'ok'"> · {{ row.bandwidth_mbps }} Mbps</template></span>
+                            <span class="g-subtext">{{ row.quality_status === 'disabled' ? '' : healthLabel(row.quality_status) }}<template v-if="row.bandwidth_status === 'ok'">{{ row.quality_status === 'disabled' ? '' : ' · ' }}{{ row.bandwidth_mbps }} Mbps</template></span>
                             <div class="g-card-buttons">
                                 <button class="g-btn-link" @click="invokeEdit(row)">编辑</button>
                                 <g-row-menu :row="row" unit="隧道" :bandwidth-pending="bandwidthPendingName" :mtr-pending="mtrPendingName" :clone-pending="clonePending" @action="invokeRowAction"></g-row-menu>
@@ -216,7 +217,7 @@
             ></g-list-footer>
         </section>
         <p class="g-page-note">
-            <g-icon name="info"></g-icon>搜索与状态统计针对当前已加载列表。开启探测后自动更新连接质量。
+            <g-icon name="info"></g-icon>探测图显示近 10 分钟，每格 10 秒。Echo 指标取近 5 分钟，点击刷新列表更新。
         </p>
         <g-probe-history :target="historyTarget" @close="historyTarget = null"></g-probe-history>
         <i-modal v-model="toolsModal" title="检测工具" :width="560" class-name="g-dialog" footer-hide>
@@ -228,10 +229,10 @@
                 ><button class="g-btn" @click="invokeCheckServer('socks5')">SOCKS5 检测</button
                 ><button class="g-btn" @click="invokeCheckServer('httpproxy')">HTTP 检测</button>
             </div>
-            <div class="g-form-section">健康探测</div>
+            <div class="g-form-section">单跳帧探测</div>
             <div class="g-inline-check">
                 <i-switch :value="probeEnabled" @on-change="invokeProbeToggle"></i-switch
-                ><span>{{ probeEnabled ? "已开启，每秒探测" : "按需开启连接质量探测" }}</span>
+                ><span>{{ probeEnabled ? "已开启，每秒探测" : "按需每秒触发一次帧探测" }}</span>
             </div>
             <div class="g-form-section">列表与配置</div>
             <div class="g-tool-grid">
@@ -348,9 +349,9 @@ module.exports = {
         healthLabel: function (h) {
             return (
                 {
-                    up: "连接正常",
-                    degraded: "连接不稳定",
-                    down: "连接不可用",
+                    up: "单跳正常",
+                    degraded: "单跳不稳定",
+                    down: "单跳不可用",
                     disabled: "未探测",
                     unknown: "健康未知",
                 }[h] || "健康未知"

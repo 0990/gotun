@@ -8,7 +8,7 @@
 
 ## 链路评估（P5，可选）
 
-完整链路质量优先入口可通过 `quality.link_mode` 开启 `observe`（记录建议，原策略照常执行）或 `auto`（新样本充分时按链路代价择优），缺省关闭。可选 `quality.independent_udp` 会对本机 UDP 通告单独评估。下文的 20 轮规则适用于原策略和链路样本不足时的 TCP 回退。启用步骤、计分、保留期及回退详见[线路质量指标说明书](../admin/resource/dist/link-guide.html#policy)，也可在后台「线路质量」直接打开。
+完整链路质量优先入口可通过 `quality.link_mode` 开启 `observe`（记录建议，原策略照常执行）或 `auto`（新样本充分时按链路代价择优），缺省关闭。可选 `quality.independent_udp` 会对本机 UDP 通告单独评估。下文的 20 轮规则适用于原策略和链路样本不足时的 TCP 回退。启用步骤、计分、保留期及回退详见[线路质量指标说明书](../admin/resource/dist/link-guide.html#policy)，也可在后台「隧道管理 → 质量对比」直接打开。
 
 ## 默认配置
 

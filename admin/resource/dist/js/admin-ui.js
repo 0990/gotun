@@ -186,6 +186,8 @@
                                 <li v-for="[id, label] in statuses" :key="id"><i class="g-probe-swatch" :class="'g-probe-color-' + id"></i>{{ label }}</li>
                             </ul>
                             <p>点按时间格或使用方向键查看该时段的探测详情。</p>
+                            <p>单跳只测到下一站，Echo 测到回声目标。HTTPS 完整链路探测和 DNS 探测还会经过出口访问外部服务。</p>
+                            <p><a href="/link-guide.html" target="_blank" rel="noopener">查看指标说明书 ↗</a></p>
                         </div>
                     </i-modal>
                 </div>`,

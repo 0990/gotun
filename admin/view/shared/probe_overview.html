@@ -7,7 +7,22 @@
                 最近切换 <strong :title="timeText(latestSwitch.at_ms).replace('T', ' ')">{{ timeText(latestSwitch.at_ms).slice(11) }}</strong>
             </button>
         </div>
-        <div v-if="overview" class="g-probe-pair">
+        <div v-if="tunnel" class="g-echo-summary">
+            <div class="g-echo-heading">
+                <strong v-if="probe.enabled">Echo · 近 5 分钟</strong>
+                <span v-else>Echo 未开启</span>
+                <router-link :to="{path:'/link/list',query:{uuid:tunnel.uuid}}" :aria-label="name + ' 质量详情'">质量详情 ›</router-link>
+            </div>
+            <div v-if="probe.enabled && echoNotice" class="g-echo-note">{{ echoNotice }}</div>
+            <div v-else-if="probe.enabled" class="g-echo-metrics">
+                <span>P95 <b>{{ echo.count > echo.failed ? echo.p95 + ' ms' : '—' }}</b></span>
+                <span>卡顿 <b :class="{'has-issue':echo.stalls}">{{ echo.stalls }} 次</b></span>
+                <span v-if="isUDP">往返丢包 <b :class="{'has-failure':echo.lost}">{{ echo.sent ? (100 * echo.lost / echo.sent).toFixed(2) + '%' : '—' }}</b></span>
+                <span v-else>失败 <b :class="{'has-failure':echo.failed}">{{ echo.failed }}/{{ echo.count }}</b></span>
+                <span v-if="isUDP && echo.failed > echo.lost" class="has-failure">其他失败 {{ echo.failed - echo.lost }} 次</span>
+            </div>
+        </div>
+        <div v-if="overview && chartTracks.length" class="g-probe-pair">
             <template v-for="track in chartTracks">
                 <div :key="track.kind + '-label'" class="g-probe-caption">
                     {{ track.label }}
@@ -30,7 +45,7 @@
                 <span v-for="(tick, index) in ticks" :key="index">{{ tick }}</span>
             </div>
         </div>
-        <span v-else class="g-subtext">{{ unavailable ? '探测图暂不可用' : '正在读取探测记录…' }}</span>
+        <span v-else-if="!overview" class="g-subtext">{{ unavailable ? '探测图暂不可用' : '正在读取探测记录…' }}</span>
         <div v-if="overview && activeIndex >= 0" class="g-probe-tooltip" :aria-live="keyboard ? 'polite' : 'off'">
             <div class="g-probe-tooltip-heading">
                 <strong>{{ activeTime }}</strong>
@@ -79,7 +94,7 @@ function trackStyle(buckets) {
 
 module.exports = {
     props: {
-        name: String, overview: Object, series: Object, unavailable: Boolean,
+        name: String, overview: Object, series: Object, unavailable: Boolean, tunnel: Object,
         selection: Boolean, members: Array, preferred: String, disabled: Boolean,
         fullPath: { type: Boolean, default: true },
     },
@@ -87,6 +102,17 @@ module.exports = {
         return { bucketCount, activeIndex: -1, keyboard: false, activeTrack: null };
     },
     computed: {
+        probe() { return (this.tunnel && this.tunnel.probe) || {}; },
+        isUDP() { return this.tunnel && (this.tunnel.input || "").startsWith("udp@"); },
+        echo() { return this.series && this.series.echo_stats; },
+        echoNotice() {
+            if (this.tunnel.disabled) return "隧道已停用";
+            if (this.tunnel.status !== "running") return "隧道未运行";
+            if (!this.overview) return this.unavailable ? "数据不可用" : "正在读取…";
+            if (!this.echo || !this.echo.count) return "等待 Echo 样本";
+            if (this.overview.until_ms - this.echo.at > 45000) return "样本已过期";
+            return "";
+        },
         entrances: function () {
             return this.series ? this.series.entrances || [] : [];
         },
@@ -122,7 +148,22 @@ module.exports = {
         },
         tracks: function () {
             if (!this.overview) return [];
-            return [{ kind: "frame", label: "帧探测" }, { kind: "route", label: "完整链路探测" }].map(track => {
+            const series = this.series || {};
+            const tracks = [];
+            if (this.selection) {
+                tracks.push({ kind: "frame", label: "帧探测" }, { kind: "route", label: "完整链路探测" });
+            } else {
+                if (this.probe.enabled || series.echo) tracks.push({ kind: "echo", label: "Echo 端到端" });
+                if (this.isUDP) {
+                    if (this.probe.udp_hop || series.udp_hop) tracks.push({ kind: "udp_hop", label: "UDP 单跳" });
+                    if ((this.probe.enabled && this.probe.dns) || series.dns) tracks.push({ kind: "dns", label: "DNS 探测" });
+                }
+                if (series.frame || (this.tunnel && this.tunnel.quality_status !== "disabled" && !this.isUDP)) {
+                    tracks.push({ kind: "frame", label: "单跳帧探测" });
+                }
+                if (this.entrances.length || series.route) tracks.push({ kind: "route", label: "HTTPS 探测" });
+            }
+            return tracks.map(track => {
                 const counts = Array.from({ length: bucketCount }, () => ({}));
                 for (const bucket of (this.series && this.series[track.kind]) || []) counts[bucket.index][bucket.status] = bucket.count;
                 const buckets = counts.map(cell => {
@@ -130,9 +171,12 @@ module.exports = {
                         .map(result => ({ ...result, count: cell[result.id] }));
                     return { results: observed, color: observed.length ? observed[0].id : "empty" };
                 });
-                const missingRoute = track.kind === "route" && (this.selection ? !this.fullPath : !this.entrances.length);
-                const emptyLabel = buckets.some(bucket => bucket.results.length) ? "" :
-                    (missingRoute ? (this.selection ? "旧版单跳入口" : "未参与完整链路探测") : "暂无探测记录");
+                let emptyLabel = "";
+                if (!buckets.some(bucket => bucket.results.length)) {
+                    emptyLabel = "暂无探测记录";
+                    if (this.selection && track.kind === "route" && !this.fullPath) emptyLabel = "旧版单跳入口";
+                    if (track.kind === "echo" && this.echo && this.echo.count) emptyLabel = "等待首个 10 秒时段";
+                }
                 return { ...track, buckets, emptyLabel, style: trackStyle(buckets) };
             });
         },

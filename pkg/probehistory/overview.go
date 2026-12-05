@@ -4,6 +4,8 @@ import (
 	"context"
 	"slices"
 	"time"
+
+	"github.com/0990/gotun/pkg/linkprobe"
 )
 
 const (
@@ -33,6 +35,10 @@ type Overview struct {
 }
 
 type TunnelOverview struct {
+	Echo      []TimelineBucket `json:"echo,omitempty"`
+	UDPHop    []TimelineBucket `json:"udp_hop,omitempty"`
+	DNS       []TimelineBucket `json:"dns,omitempty"`
+	EchoStats *linkprobe.Stats `json:"echo_stats,omitempty"`
 	Frame     []TimelineBucket `json:"frame,omitempty"`
 	Route     []TimelineBucket `json:"route,omitempty"`
 	Entrances []string         `json:"entrances,omitempty"`
@@ -42,7 +48,7 @@ type TunnelOverview struct {
 const overviewFilter = `FROM probe_history WHERE probed_at >= ? AND probed_at < ? AND kind IN ('frame', 'route')
 	AND NOT (kind = 'route' AND duration_ms = 0 AND error = ?)`
 
-// RecentOverview 一次读取最近十分钟，分别汇总每条隧道的帧探测与完整链路探测。
+// RecentOverview 分别汇总逐次探测和十秒聚合，查询次数不随隧道数增加。
 func (s *Store) RecentOverview(ctx context.Context, until time.Time) (Overview, error) {
 	result := Overview{
 		OverviewWindow: RecentOverviewWindow(until),
@@ -83,7 +89,54 @@ func (s *Store) RecentOverview(ctx context.Context, until time.Time) (Overview, 
 		}
 		*buckets = append(*buckets, bucket)
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		return result, err
+	}
+	return result, s.addLinkOverview(ctx, result)
+}
+
+// 同一时段可能因启停存在多个部分桶。帧探测已有逐次记录，不再叠加 hop 计数。
+func (s *Store) addLinkOverview(ctx context.Context, result Overview) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT owner, series, (at - ?) / ? AS bucket,
+		sum(json_extract(payload,'$.count')), sum(json_extract(payload,'$.failed')),
+		sum(json_extract(payload,'$.slow'))
+		FROM link_history WHERE step=10 AND at>=? AND at<? AND series IN ('echo','hop','dns')
+		GROUP BY owner,series,bucket ORDER BY owner,series,bucket`,
+		result.SinceMS, result.StepMS, result.SinceMS, result.UntilMS)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var uuid, series string
+		var index, total, failed, slow int
+		if err := rows.Scan(&uuid, &series, &index, &total, &failed, &slow); err != nil {
+			return err
+		}
+		entry := result.Tunnels[uuid]
+		if entry == nil {
+			entry = &TunnelOverview{}
+			result.Tunnels[uuid] = entry
+		}
+		dst := &entry.Echo
+		switch series {
+		case "hop":
+			if len(entry.Frame) != 0 {
+				continue
+			}
+			dst = &entry.UDPHop
+		case "dns":
+			dst = &entry.DNS
+		}
+		for _, item := range []TimelineBucket{
+			{index, "failed", failed}, {index, "slow", slow}, {index, "normal", total - failed - slow},
+		} {
+			if item.Count > 0 {
+				*dst = append(*dst, item)
+			}
+		}
+	}
+	return rows.Err()
 }
 
 // OverviewSample 保留探测时刻，用于将切换前后的同格样本分给当时的首选隧道。

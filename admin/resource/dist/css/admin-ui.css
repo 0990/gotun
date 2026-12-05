@@ -1056,6 +1056,24 @@ a:focus-visible {
     position: relative;
     min-width: 0;
 }
+.g-echo-summary { font-size: 12px; line-height: 1.5; color: var(--g-muted); font-variant-numeric: tabular-nums; }
+.g-echo-summary + .g-probe-pair { margin-top: 6px; }
+.g-echo-heading, .g-echo-metrics { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; }
+.g-echo-heading { justify-content: space-between; align-items: center; }
+.g-echo-heading strong { color: var(--g-ink); font-weight: 600; }
+.g-echo-heading a { color: #096047; font-weight: 600; padding: 3px 0; }
+.g-echo-heading a:hover { text-decoration: underline; }
+.g-echo-metrics > span { white-space: nowrap; }
+.g-echo-metrics b { color: var(--g-ink); font-weight: 600; }
+.g-echo-metrics .has-issue { color: #89520b; }
+.g-echo-metrics .has-failure { color: #ab3443; }
+@media (max-width: 900px) {
+    .g-echo-heading a { padding: 6px 0; margin-top: -4px; }
+    .g-echo-metrics { justify-content: space-between; gap: 2px 6px; }
+}
+@media (max-width: 360px) {
+    .g-compact-shell .g-page-heading .g-actions .g-btn { padding-inline: 7px; font-size: 12px; }
+}
 .g-route-probe-current {
     display: flex;
     flex-wrap: wrap;
