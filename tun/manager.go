@@ -64,7 +64,7 @@ func (m *Manager) GetService(name string) (Service, bool) {
 }
 
 func (m *Manager) RemoveService(name string) error {
-	err := deleteServiceFile(m.tunDir, name)
+	err := tunnelFiles.Delete(m.tunDir, name)
 	if err != nil {
 		return err
 	}
@@ -94,15 +94,10 @@ func (m *Manager) RemoveServiceByUUID(uuid string) error {
 }
 
 func (m *Manager) GetServiceByUUID(uuid string) (Service, bool) {
-	m.lock.Lock()
-	defer m.lock.Unlock()
-
-	for _, v := range m.services {
-		if v.Cfg().UUID == uuid {
-			return v, true
-		}
-	}
-	return nil, false
+	m.lock.RLock()
+	defer m.lock.RUnlock()
+	svc, _, ok := m.getServiceByUUIDLocked(uuid)
+	return svc, ok
 }
 
 func (m *Manager) AddService(config Config, createFile bool) error {
@@ -125,7 +120,7 @@ func (m *Manager) AddService(config Config, createFile bool) error {
 	}
 
 	if createFile {
-		if err := createServiceFile(m.tunDir, config); err != nil {
+		if err := tunnelFiles.Create(m.tunDir, config); err != nil {
 			_ = s.Close()
 			return err
 		}
@@ -155,11 +150,14 @@ func (m *Manager) ReplaceServiceByUUID(config Config) error {
 		}
 	}
 
+	return m.replaceServiceLocked(oldName, oldService, oldCfg, config)
+}
+
+func (m *Manager) replaceServiceLocked(oldName string, oldService Service, oldCfg, config Config) error {
 	newService, err := m.prepareManagedService(config)
 	if err != nil {
 		return err
 	}
-
 	if err := oldService.Close(); err != nil {
 		return err
 	}
@@ -167,7 +165,7 @@ func (m *Manager) ReplaceServiceByUUID(config Config) error {
 		return m.rollbackReplaceLocked(oldName, oldCfg, err)
 	}
 
-	if err := replaceServiceFile(m.tunDir, oldCfg, config); err != nil {
+	if err := tunnelFiles.Replace(m.tunDir, oldCfg, config); err != nil {
 		_ = newService.Close()
 		return m.rollbackReplaceLocked(oldName, oldCfg, err)
 	}
@@ -193,26 +191,7 @@ func (m *Manager) SetServiceDisabled(name string, disabled bool) error {
 
 	newCfg := oldCfg
 	newCfg.Disabled = disabled
-
-	newService, err := m.prepareManagedService(newCfg)
-	if err != nil {
-		return err
-	}
-
-	if err := current.Close(); err != nil {
-		return err
-	}
-	if err := runPreparedService(newService); err != nil {
-		return m.rollbackReplaceLocked(name, oldCfg, err)
-	}
-
-	if err := replaceServiceFile(m.tunDir, oldCfg, newCfg); err != nil {
-		_ = newService.Close()
-		return m.rollbackReplaceLocked(name, oldCfg, err)
-	}
-
-	m.services[name] = newService
-	return nil
+	return m.replaceServiceLocked(name, current, oldCfg, newCfg)
 }
 
 func (m *Manager) AllService() map[string]Service {
@@ -223,7 +202,7 @@ func (m *Manager) AllService() map[string]Service {
 }
 
 func (m *Manager) ServiceFile(name string) string {
-	return serviceFile(m.tunDir, name)
+	return tunnelFiles.Path(m.tunDir, name)
 }
 
 func (m *Manager) getServiceByUUIDLocked(uuid string) (Service, string, bool) {
@@ -306,10 +285,8 @@ func (m *Manager) validateRouteLocked(cfg *RouteConfig, excludeUUID string) erro
 	}
 
 	// 名称唯一：不能与已有 route（除自身）或 tunnel 重名
-	for name, r := range m.routes {
-		if name == cfg.Name && r.cfg.UUID != excludeUUID {
-			return errors.New("name already exist（已存在同名智能路由）")
-		}
+	if r, ok := m.routes[cfg.Name]; ok && r.cfg.UUID != excludeUUID {
+		return errors.New("name already exist（已存在同名智能路由）")
 	}
 	if _, ok := m.services[cfg.Name]; ok {
 		return errors.New("name already exist（已存在同名 tunnel，避免混淆请改名）")
@@ -407,7 +384,7 @@ func (m *Manager) AddRoute(cfg RouteConfig, createFile bool) error {
 		logrus.WithField("route", cfg.Name).WithField("members", cfg.ProbeWarnings).Warn("旧入口继续使用单跳探测，请调整成员后保存以启用完整链路探测")
 	}
 
-	svc, err := m.buildRouteServiceLocked(cfg)
+	svc, err := newRouteService(cfg, m)
 	if err != nil {
 		return err
 	}
@@ -424,15 +401,6 @@ func (m *Manager) AddRoute(cfg RouteConfig, createFile bool) error {
 
 	m.routes[cfg.Name] = svc
 	return nil
-}
-
-// buildRouteServiceLocked 按配置构造 routeService（禁用时也不监听，Run 为空操作）
-func (m *Manager) buildRouteServiceLocked(cfg RouteConfig) (*routeService, error) {
-	rs, err := newRouteService(cfg, m)
-	if err != nil {
-		return nil, err
-	}
-	return rs, nil
 }
 
 // ReplaceRouteByUUID 按 UUID 替换智能路由入口（带回滚）
@@ -453,11 +421,15 @@ func (m *Manager) ReplaceRouteByUUID(cfg RouteConfig) error {
 		cfg.ProbeMode = RouteProbeFullPath
 	}
 
+	return m.replaceRouteLocked(oldName, oldSvc, cfg)
+}
+
+func (m *Manager) replaceRouteLocked(oldName string, oldSvc *routeService, cfg RouteConfig) error {
+	oldCfg := oldSvc.cfg
 	if err := m.validateRouteLocked(&cfg, cfg.UUID); err != nil {
 		return err
 	}
-
-	newSvc, err := m.buildRouteServiceLocked(cfg)
+	newSvc, err := newRouteService(cfg, m)
 	if err != nil {
 		return err
 	}
@@ -469,7 +441,7 @@ func (m *Manager) ReplaceRouteByUUID(cfg RouteConfig) error {
 		return m.rollbackRouteLocked(oldName, oldCfg, err)
 	}
 
-	if err := replaceRouteFile(m.tunDir, oldCfg, cfg); err != nil {
+	if err := routeFiles.Replace(m.tunDir, oldCfg, cfg); err != nil {
 		_ = newSvc.Close()
 		return m.rollbackRouteLocked(oldName, oldCfg, err)
 	}
@@ -497,34 +469,12 @@ func (m *Manager) SetRouteDisabled(name string, disabled bool) error {
 	newCfg := oldCfg
 	newCfg.Disabled = disabled
 
-	if err := m.validateRouteLocked(&newCfg, newCfg.UUID); err != nil {
-		return err
-	}
-
-	newSvc, err := m.buildRouteServiceLocked(newCfg)
-	if err != nil {
-		return err
-	}
-
-	if err := current.Close(); err != nil {
-		return err
-	}
-	if err := runPreparedService(newSvc); err != nil {
-		return m.rollbackRouteLocked(name, oldCfg, err)
-	}
-
-	if err := replaceRouteFile(m.tunDir, oldCfg, newCfg); err != nil {
-		_ = newSvc.Close()
-		return m.rollbackRouteLocked(name, oldCfg, err)
-	}
-
-	m.routes[name] = newSvc
-	return nil
+	return m.replaceRouteLocked(name, current, newCfg)
 }
 
 // RemoveRoute 删除智能路由入口
 func (m *Manager) RemoveRoute(name string) error {
-	if err := deleteRouteFile(m.tunDir, name); err != nil {
+	if err := routeFiles.Delete(m.tunDir, name); err != nil {
 		return err
 	}
 
@@ -563,12 +513,8 @@ func (m *Manager) GetRoute(name string) (*routeService, bool) {
 func (m *Manager) GetRouteByUUID(uuid string) (*routeService, bool) {
 	m.lock.RLock()
 	defer m.lock.RUnlock()
-	for _, v := range m.routes {
-		if v.cfg.UUID == uuid {
-			return v, true
-		}
-	}
-	return nil, false
+	svc, _, ok := m.getRouteByUUIDLocked(uuid)
+	return svc, ok
 }
 
 func (m *Manager) getRouteByUUIDLocked(uuid string) (*routeService, string, bool) {
@@ -605,7 +551,7 @@ func (m *Manager) AllRoute(mode string) []RouteService {
 
 // rollbackRouteLocked 路由替换失败时回滚到旧配置
 func (m *Manager) rollbackRouteLocked(oldName string, oldCfg RouteConfig, cause error) error {
-	oldSvc, rollbackErr := m.buildRouteServiceLocked(oldCfg)
+	oldSvc, rollbackErr := newRouteService(oldCfg, m)
 	if rollbackErr != nil {
 		delete(m.routes, oldName)
 		return fmt.Errorf("%w; rollback failed: %v", cause, rollbackErr)

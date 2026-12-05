@@ -11,48 +11,25 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
+func probeGauge(name, help string) *prometheus.GaugeVec {
+	return promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: "gotun", Subsystem: "probe", Name: name, Help: help,
+	}, []string{"service", "output"})
+}
+
+func probeCounter(name, help string) *prometheus.CounterVec {
+	return promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "gotun", Subsystem: "probe", Name: name, Help: help,
+	}, []string{"service", "output"})
+}
+
 var (
-	probeRTTGauge = promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: "gotun",
-		Subsystem: "probe",
-		Name:      "rtt_ms",
-		Help:      "Average probe RTT in milliseconds.",
-	}, []string{"service", "output"})
-
-	probeLossGauge = promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: "gotun",
-		Subsystem: "probe",
-		Name:      "loss_ratio",
-		Help:      "Probe loss ratio in the rolling window.",
-	}, []string{"service", "output"})
-
-	probeJitterGauge = promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: "gotun",
-		Subsystem: "probe",
-		Name:      "jitter_ms",
-		Help:      "Average probe jitter in milliseconds.",
-	}, []string{"service", "output"})
-
-	probeStatusGauge = promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: "gotun",
-		Subsystem: "probe",
-		Name:      "status",
-		Help:      "Probe status: up=1, degraded=0.5, down=0, disabled=-1.",
-	}, []string{"service", "output"})
-
-	probeSuccessCounter = promauto.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "gotun",
-		Subsystem: "probe",
-		Name:      "success_total",
-		Help:      "Total successful probe count.",
-	}, []string{"service", "output"})
-
-	probeFailureCounter = promauto.NewCounterVec(prometheus.CounterOpts{
-		Namespace: "gotun",
-		Subsystem: "probe",
-		Name:      "failure_total",
-		Help:      "Total failed probe count.",
-	}, []string{"service", "output"})
+	probeRTTGauge       = probeGauge("rtt_ms", "Average probe RTT in milliseconds.")
+	probeLossGauge      = probeGauge("loss_ratio", "Probe loss ratio in the rolling window.")
+	probeJitterGauge    = probeGauge("jitter_ms", "Average probe jitter in milliseconds.")
+	probeStatusGauge    = probeGauge("status", "Probe status: up=1, degraded=0.5, down=0, disabled=-1.")
+	probeSuccessCounter = probeCounter("success_total", "Total successful probe count.")
+	probeFailureCounter = probeCounter("failure_total", "Total failed probe count.")
 )
 
 const (
@@ -259,34 +236,6 @@ func (q *QualityTracker) Snapshot() QualitySnapshot {
 	return q.snapshotLocked()
 }
 
-func (q *QualityTracker) calcStatusLocked() string {
-	if !q.enabled {
-		return QualityStatusDisabled
-	}
-	// 已开帧头但尚无探测样本（如刚启用、首次探测未完成）时按"未探测"处理，
-	// 避免误报为 down；待首次探测写入样本后再按真实状态判定。
-	if len(q.samples) == 0 {
-		return QualityStatusDisabled
-	}
-
-	var hasSuccess bool
-	var hasFailure bool
-	for _, sample := range q.samples {
-		if sample.success {
-			hasSuccess = true
-			continue
-		}
-		hasFailure = true
-	}
-	if !hasSuccess {
-		return QualityStatusDown
-	}
-	if hasFailure || q.consecutiveFailures.Load() > 0 {
-		return QualityStatusDegraded
-	}
-	return QualityStatusUp
-}
-
 func (q *QualityTracker) updatePrometheusLocked() {
 	snap := q.snapshotLocked()
 	probeRTTGauge.WithLabelValues(q.service, q.output).Set(float64(snap.RTTAvgMs))
@@ -307,7 +256,6 @@ func (q *QualityTracker) updatePrometheusLocked() {
 
 func (q *QualityTracker) snapshotLocked() QualitySnapshot {
 	snap := QualitySnapshot{
-		Status:              q.calcStatusLocked(),
 		LastOKAt:            q.lastOKAt,
 		LastError:           q.lastError,
 		ConsecutiveFailures: q.consecutiveFailures.Load(),
@@ -324,12 +272,7 @@ func (q *QualityTracker) snapshotLocked() QualitySnapshot {
 		snap.BytesUplinkTotal = q.writeCounter.Value()
 	}
 
-	var okCount int64
-	var failCount int64
-	var totalRTT int64
-	var lastRTT int64
-	var jitterSum int64
-	var jitterSamples int64
+	var okCount, failCount, totalRTT, lastRTT, jitterSum, jitterSamples int64
 	for _, sample := range q.samples {
 		if !sample.success {
 			failCount++
@@ -344,6 +287,17 @@ func (q *QualityTracker) snapshotLocked() QualitySnapshot {
 		lastRTT = sample.rttMS
 	}
 	totalCount := int64(len(q.samples))
+	// 首次探测前没有样本，仍显示未探测。
+	switch {
+	case !q.enabled || totalCount == 0:
+		snap.Status = QualityStatusDisabled
+	case okCount == 0:
+		snap.Status = QualityStatusDown
+	case failCount > 0 || snap.ConsecutiveFailures > 0:
+		snap.Status = QualityStatusDegraded
+	default:
+		snap.Status = QualityStatusUp
+	}
 	if okCount > 0 {
 		snap.RTTAvgMs = totalRTT / okCount
 	}

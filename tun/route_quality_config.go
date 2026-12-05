@@ -1,6 +1,7 @@
 package tun
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,36 +34,16 @@ type RouteQualityConfig struct {
 }
 
 func (c *RouteQualityConfig) normalize() {
-	if c.DownloadURL == "" {
-		c.DownloadURL = "https://speed.cloudflare.com/__down?bytes=16384"
-	}
-	if c.ConnectivityURL == "" {
-		c.ConnectivityURL = "https://www.gstatic.com/generate_204"
-	}
-	if c.DownloadStatus == 0 {
-		c.DownloadStatus = 200
-	}
-	if c.ConnectivityStatus == 0 {
-		c.ConnectivityStatus = 204
-	}
-	if c.DownloadBytes == 0 {
-		c.DownloadBytes = 16384
-	}
-	if c.IntervalSec == 0 {
-		c.IntervalSec = 30
-	}
-	if c.TimeoutMS == 0 {
-		c.TimeoutMS = 5000
-	}
-	if c.NormalMS == 0 {
-		c.NormalMS = 2000
-	}
-	if c.FailoverFailures == 0 {
-		c.FailoverFailures = defaultRouteFailoverFailures
-	}
-	if c.RecoverySuccesses == 0 {
-		c.RecoverySuccesses = defaultRouteRecoverySuccesses
-	}
+	c.DownloadURL = cmp.Or(c.DownloadURL, "https://speed.cloudflare.com/__down?bytes=16384")
+	c.ConnectivityURL = cmp.Or(c.ConnectivityURL, "https://www.gstatic.com/generate_204")
+	c.DownloadStatus = cmp.Or(c.DownloadStatus, 200)
+	c.ConnectivityStatus = cmp.Or(c.ConnectivityStatus, 204)
+	c.DownloadBytes = cmp.Or(c.DownloadBytes, 16384)
+	c.IntervalSec = cmp.Or(c.IntervalSec, 30)
+	c.TimeoutMS = cmp.Or(c.TimeoutMS, 5000)
+	c.NormalMS = cmp.Or(c.NormalMS, 2000)
+	c.FailoverFailures = cmp.Or(c.FailoverFailures, defaultRouteFailoverFailures)
+	c.RecoverySuccesses = cmp.Or(c.RecoverySuccesses, defaultRouteRecoverySuccesses)
 	if c.SwitchCooldownSec == nil {
 		seconds := defaultRouteSwitchCooldownSec
 		c.SwitchCooldownSec = &seconds

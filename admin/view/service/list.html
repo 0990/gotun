@@ -67,33 +67,9 @@
                             </td>
                             <td>
                                 <div class="g-row-actions">
-                                    <button
-                                        class="g-switch"
-                                        role="switch"
-                                        :aria-checked="!row.disabled ? 'true' : 'false'"
-                                        :aria-label="row.name + ' 启用状态'"
-                                        :disabled="!!mutationPending[row.name]"
-                                        @click="invokeSetDisabled(row, row.disabled)"
-                                    ></button
-                                    ><button class="g-btn-link" @click="invokeEdit(row)">编辑</button
-                                    ><i-dropdown
-                                        trigger="click"
-                                        placement="bottom-end"
-                                        transfer
-                                        @on-click="invokeRowAction($event, row)"
-                                        ><button
-                                            class="g-more"
-                                            :aria-label="row.name + ' 更多操作'"
-                                            aria-haspopup="menu"
-                                        >
-                                            <g-icon name="more"></g-icon></button
-                                        ><i-dropdown-menu slot="list"
-                                            ><i-dropdown-item name="edit">编辑配置</i-dropdown-item
-                                            ><i-dropdown-item name="delete" divided
-                                                ><span class="g-danger">删除服务</span></i-dropdown-item
-                                            ></i-dropdown-menu
-                                        ></i-dropdown
-                                    >
+                                    <g-row-toggle :row="row" :pending="mutationPending[row.name]" @toggle="invokeSetDisabled"></g-row-toggle>
+                                    <button class="g-btn-link" @click="invokeEdit(row)">编辑</button>
+                                    <g-row-menu :row="row" unit="服务" @action="invokeRowAction"></g-row-menu>
                                 </div>
                             </td>
                         </tr>
@@ -109,14 +85,7 @@
                                     ><span class="g-dot"></span>{{ stateLabel(row) }}</span
                                 >
                             </div>
-                            <button
-                                class="g-switch"
-                                role="switch"
-                                :aria-checked="!row.disabled ? 'true' : 'false'"
-                                :aria-label="row.name + ' 启用状态'"
-                                :disabled="!!mutationPending[row.name]"
-                                @click="invokeSetDisabled(row, row.disabled)"
-                            ></button>
+                            <g-row-toggle :row="row" :pending="mutationPending[row.name]" @toggle="invokeSetDisabled"></g-row-toggle>
                         </div>
                         <div class="g-card-listen">
                             <span class="g-proto">{{ typeLabel(row.type) }}</span
@@ -125,25 +94,8 @@
                         <div class="g-card-bottom">
                             <span class="g-subtext">本地监听服务</span>
                             <div class="g-card-buttons">
-                                <button class="g-btn-link" @click="invokeEdit(row)">编辑</button
-                                ><i-dropdown
-                                    trigger="click"
-                                    placement="bottom-end"
-                                    transfer
-                                    @on-click="invokeRowAction($event, row)"
-                                    ><button
-                                        class="g-more"
-                                        :aria-label="row.name + ' 更多操作'"
-                                        aria-haspopup="menu"
-                                    >
-                                        <g-icon name="more"></g-icon></button
-                                    ><i-dropdown-menu slot="list"
-                                        ><i-dropdown-item name="edit">编辑配置</i-dropdown-item
-                                        ><i-dropdown-item name="delete" divided
-                                            ><span class="g-danger">删除服务</span></i-dropdown-item
-                                        ></i-dropdown-menu
-                                    ></i-dropdown
-                                >
+                                <button class="g-btn-link" @click="invokeEdit(row)">编辑</button>
+                                <g-row-menu :row="row" unit="服务" @action="invokeRowAction"></g-row-menu>
                             </div>
                         </div>
                     </article>
@@ -241,30 +193,16 @@
 </template>
 <script type="text/javascript">
 module.exports = {
-    mixins: [window.GotunUI.list],
+    endpoint: "/api/service",
+    mixins: [window.GotunUI.editableList],
     data: function () {
         return {
-            main_data: [],
-            pageTotal: 0,
-            pageSize: 0,
-            editModal: false,
             editModalData: this.blankForm(),
-            editModalEnabled: true,
-            deleteModal: false,
-            deleteModalData: {},
             typeOptions: [
                 { value: "echo", label: "echo" },
                 { value: "http_proxy", label: "http_proxy" },
                 { value: "socks5_server", label: "socks5_server" },
                 { value: "socks5x_server", label: "socks5x_server" },
-            ],
-            routePage: this.page ? this.page : "",
-            col_list: [
-                { title: "名称", key: "name" },
-                { title: "类型", slot: "type_slot" },
-                { title: "监听", slot: "listen_slot" },
-                { title: "状态", key: "status" },
-                { title: "操作", slot: "operate_slot", width: 220 },
             ],
         };
     },
@@ -280,18 +218,6 @@ module.exports = {
         },
     },
     methods: {
-        invokeRowAction: function (action, row) {
-            if (action === "edit") this.invokeEdit(row);
-            if (action === "delete") this.invokeDelete(row);
-            if (action === "log") this.invokeSwitchLog(row);
-        },
-        moveMember: function (index, delta) {
-            const members = this.editModalData.members;
-            const target = index + delta;
-            if (target < 0 || target >= members.length) return;
-            const name = members.splice(index, 1)[0];
-            members.splice(target, 0, name);
-        },
         typeLabel: function (t) {
             var map = {
                 echo: "echo",
@@ -333,14 +259,6 @@ module.exports = {
                 if (!this.editModalData.udp_timeout) this.editModalData.udp_timeout = 120;
             }
         },
-        tableData: function () {
-            return this.loadList("/api/service/list", (row) =>
-                Object.assign(row, { disabled: !!row.disabled, member_health: row.member_health || {} }),
-            );
-        },
-        invokeChangePage: function (page) {
-            this.$router.push({ query: { page: page } });
-        },
         invokeCreate: function () {
             this.editModalData = this.blankForm();
             this.editModalEnabled = true;
@@ -363,41 +281,7 @@ module.exports = {
             this.editModal = true;
         },
         invokeSave: function () {
-            var url = this.editModalData.uuid ? "/api/service/edit" : "/api/service/create";
-            var payload = {
-                uuid: this.editModalData.uuid,
-                name: this.editModalData.name,
-                type: this.editModalData.type,
-                disabled: !this.editModalEnabled,
-                listen: this.editModalData.listen,
-                listen_port: this.editModalData.listen_port,
-                tcp_timeout: this.editModalData.tcp_timeout,
-                udp_timeout: this.editModalData.udp_timeout,
-                username: this.editModalData.username,
-                password: this.editModalData.password,
-            };
-            return this.saveConfiguration(url, payload);
-        },
-        invokeSetDisabled: function (row, enabled) {
-            return this.setDisabled(row, enabled, "/api/service/set_disabled", false);
-        },
-        invokeDelete: function (row) {
-            this.deleteModalData = row;
-            this.deleteModal = true;
-        },
-        invokeConfirmDelete: function () {
-            this.axios
-                .post("/api/service/delete", { name: this.deleteModalData.name })
-                .then((response) => {
-                    if (response.data.code !== 200) {
-                        this.showError(response.data.msg);
-                        return;
-                    }
-                    this.$Message.success("已删除");
-                    this.deleteModal = false;
-                    this.tableData();
-                })
-                .catch(this.showError);
+            return this.saveForm(this.editModalData);
         },
     },
     mounted: function () {

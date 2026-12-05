@@ -1,14 +1,13 @@
 package tun
 
 import (
-	"encoding/json"
-	"github.com/0990/gotun/core"
-	"github.com/0990/gotun/pkg/pool"
-	"github.com/0990/gotun/pkg/stats"
-	"github.com/sirupsen/logrus"
 	"io"
 	"net"
 	"time"
+
+	"github.com/0990/gotun/core"
+	"github.com/0990/gotun/pkg/pool"
+	"github.com/0990/gotun/pkg/stats"
 )
 
 type inputUDP struct {
@@ -27,13 +26,9 @@ type inputUDP struct {
 const defaultUDPTimeout = 90
 
 func NewInputUDP(addr string, extra string, readCounter, writeCounter stats.Counter) (*inputUDP, error) {
-	var cfg UDPConfig
-
-	if extra != "" {
-		err := json.Unmarshal([]byte(extra), &cfg)
-		if err != nil {
-			return nil, err
-		}
+	cfg, err := parseProtoConfig(extra, UDPConfig{})
+	if err != nil {
+		return nil, err
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = defaultUDPTimeout
@@ -80,18 +75,7 @@ func (p *inputUDP) serve() {
 		buf := pool.GetBuf(core.MaxSegmentSize)
 		n, srcAddr, err := relayer.ReadFrom(buf)
 		if err != nil {
-			logrus.WithError(err).Error("relayer.ReadFrom")
-			if ne, ok := err.(*net.OpError); ok && ne.Temporary() {
-				if tempDelay == 0 {
-					tempDelay = 5 * time.Millisecond
-				} else {
-					tempDelay *= 2
-				}
-				if max := 1 * time.Second; tempDelay > max {
-					tempDelay = max
-				}
-				logrus.Errorf("http: Accept error: %v; retrying in %v", err, tempDelay)
-				time.Sleep(tempDelay)
+			if retryNetworkError(err, &tempDelay) {
 				continue
 			}
 			return
@@ -113,9 +97,7 @@ func (p *inputUDP) serve() {
 
 		w, load := workers.LoadOrStore(id, worker)
 		if !load {
-			go func() {
-				p.inputBase.OnNewStream(w)
-			}()
+			go p.OnNewStream(w)
 		}
 
 		w.insert(data)

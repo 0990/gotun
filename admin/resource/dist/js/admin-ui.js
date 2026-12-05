@@ -69,6 +69,104 @@
             template:
                 '<div class="g-list-footer"><span>本页显示 {{visible}} 条 · 共 {{total}} 条</span><i-page v-if="total > 0" :total="total" :page-size="size || 20" :current="Number(page) || 1" simple @on-change="$emit(\'change\',$event)"></i-page></div>',
         },
+        "g-row-toggle": {
+            props: ["row", "pending"],
+            template: `
+                <button class="g-switch" role="switch" :aria-checked="row.disabled ? 'false' : 'true'"
+                    :aria-label="row.name + ' 启用状态'" :disabled="!!pending" @click.stop="$emit('toggle', row, row.disabled)"></button>`,
+        },
+        "g-row-menu": {
+            props: ["row", "unit", "bandwidthPending", "mtrPending", "clonePending"],
+            template: `
+                <i-dropdown trigger="click" placement="bottom-end" transfer @on-click="$emit('action', $event, row)">
+                    <button class="g-more" :aria-label="row.name + ' 更多操作'" aria-haspopup="menu"><g-icon name="more"></g-icon></button>
+                    <i-dropdown-menu slot="list">
+                        <template v-if="unit === '隧道'">
+                            <i-dropdown-item name="view">查看详情</i-dropdown-item>
+                            <i-dropdown-item name="history">探测历史</i-dropdown-item>
+                        </template>
+                        <i-dropdown-item name="edit">编辑配置</i-dropdown-item>
+                        <i-dropdown-item v-if="unit === '入口' || unit === '出口'" name="log">切换记录</i-dropdown-item>
+                        <template v-if="unit === '隧道'">
+                            <i-dropdown-item name="bandwidth" :disabled="row.disabled || !!bandwidthPending">带宽测速</i-dropdown-item>
+                            <i-dropdown-item name="mtr" :disabled="row.disabled || !!mtrPending">MTR 诊断</i-dropdown-item>
+                            <i-dropdown-item name="export">导出配置</i-dropdown-item>
+                            <i-dropdown-item name="clone" :disabled="clonePending">克隆隧道</i-dropdown-item>
+                        </template>
+                        <i-dropdown-item name="delete" divided><span class="g-danger">删除{{ unit }}</span></i-dropdown-item>
+                    </i-dropdown-menu>
+                </i-dropdown>`,
+        },
+        "g-member-picker": {
+            props: ["value", "options", "placeholder"],
+            methods: {
+                move(index, delta) {
+                    const members = this.value.slice();
+                    const target = index + delta;
+                    if (target < 0 || target >= members.length) return;
+                    const [name] = members.splice(index, 1);
+                    members.splice(target, 0, name);
+                    this.$emit("input", members);
+                },
+            },
+            template: `
+                <i-form-item label="成员隧道（按优先级）">
+                    <i-select :value="value" @input="$emit('input', $event)" multiple filterable :placeholder="placeholder">
+                        <i-option v-for="name in options" :value="name" :key="name">{{ name }}</i-option>
+                    </i-select>
+                    <ol class="g-member-order">
+                        <li v-for="(name, index) in value" :key="name">
+                            <span>{{ index + 1 }}. {{ name }}</span>
+                            <button type="button" :disabled="index === 0" @click="move(index, -1)" :aria-label="name + ' 上移'">↑</button>
+                            <button type="button" :disabled="index === value.length - 1" @click="move(index, 1)" :aria-label="name + ' 下移'">↓</button>
+                        </li>
+                    </ol>
+                    <slot></slot>
+                </i-form-item>`,
+        },
+        "g-switch-log": {
+            props: ["endpoint", "showReason"],
+            data() {
+                const columns = [
+                    { title: "时间（北京时间）", key: "time", width: 170 },
+                    { title: "切换", slot: "change_slot" },
+                ];
+                if (this.showReason) columns.push({ title: "原因", key: "reason", minWidth: 150 });
+                return { visible: false, name: "", records: [], columns };
+            },
+            methods: {
+                open(row) {
+                    this.name = row.name;
+                    this.records = [];
+                    this.visible = true;
+                    this.load();
+                },
+                async load() {
+                    try {
+                        const { data } = await this.axios.post(this.endpoint + "/switch_log?name=" + encodeURIComponent(this.name), {});
+                        if (data.code !== 200) return this.$emit("error", data.msg);
+                        this.records = data.data || [];
+                    } catch (error) {
+                        this.$emit("error", error);
+                    }
+                },
+            },
+            template: `
+                <i-modal v-model="visible" :title="'切换记录 - ' + name" :width="showReason ? 640 : 480" footer-hide class-name="g-dialog">
+                    <div style="text-align:right; margin-bottom:8px"><i-button size="small" @click="load">刷新</i-button></div>
+                    <div class="g-log-table">
+                        <i-table :columns="columns" :data="records" size="small">
+                            <template slot-scope="{ row }" slot="change_slot">
+                                <span>{{ row.from || "无" }}</span>
+                                <span class="g-form-note" style="margin:0 6px">→</span>
+                                <span class="g-log-target">{{ row.to || "无" }}</span>
+                            </template>
+                        </i-table>
+                    </div>
+                    <div v-if="!records.length" class="g-form-note" style="text-align:center; padding:16px">暂无切换记录</div>
+                    <div class="g-form-note" style="margin-top:8px">仅保留最近 20 次切换；「无」表示当时无可用 member。</div>
+                </i-modal>`,
+        },
         "g-probe-legend": {
             data: function () {
                 return {
@@ -156,6 +254,11 @@
         mixins: [base],
         data: function () {
             return {
+                main_data: [],
+                pageTotal: 0,
+                pageSize: 0,
+                deleteModal: false,
+                deleteModalData: {},
                 searchText: "",
                 statusFilter: "all",
                 listLoading: true,
@@ -166,11 +269,6 @@
             };
         },
         computed: {
-            memberOptions: function () {
-                // 保留已配置但暂未加载或已失效的成员，避免打开编辑框时静默丢失配置。
-                const selected = (this.editModalData && this.editModalData.members) || [];
-                return Array.from(new Set((this.tunnelOptions || []).concat(selected)));
-            },
             listCounts: function () {
                 return countRows(this.main_data);
             },
@@ -188,19 +286,37 @@
             },
         },
         watch: {
-            "$route.query.page": function (page) {
-                this.routePage = page || "";
+            "$route.query.page": function () {
                 this.tableData();
             },
         },
         methods: {
+            invokeChangePage(page) {
+                this.$router.push({ query: { page } });
+            },
+            invokeDelete(row) {
+                this.deleteModalData = row;
+                this.deleteModal = true;
+            },
+            async invokeConfirmDelete() {
+                const { name, uuid } = this.deleteModalData;
+                const payload = this.$options.routeMode ? { uuid } : { name };
+                try {
+                    const { data } = await this.axios.post(this.$options.endpoint + "/delete", payload);
+                    if (data.code !== 200) return this.showError(data.msg);
+                    this.deleteModal = false;
+                    this.afterDelete();
+                } catch (error) {
+                    this.showError(error);
+                }
+            },
             loadList: function (endpoint, normalize) {
                 const requestId = ++this.listRequestId;
                 this.listLoading = true;
                 this.listError = "";
                 const page = this.$route.query.page || "";
                 return this.axios
-                    .post(endpoint + (page ? "?page=" + encodeURIComponent(page) : ""), this.info || {})
+                    .post(endpoint + (page ? "?page=" + encodeURIComponent(page) : ""), {})
                     .then((response) => {
                         if (requestId !== this.listRequestId) return;
                         if (response.data.code !== 200) throw new Error(response.data.msg || "列表加载失败");
@@ -265,6 +381,61 @@
             this.listRequestId++;
         },
     };
+    const editableList = {
+        mixins: [list],
+        data() {
+            return { editModal: false, editModalEnabled: true };
+        },
+        methods: {
+            afterDelete() {
+                this.$Message.success("已删除");
+                this.tableData();
+            },
+            tableData() {
+                return this.loadList(this.$options.endpoint + "/list", row =>
+                    Object.assign(row, { disabled: !!row.disabled, member_health: row.member_health || {} }),
+                );
+            },
+            invokeSetDisabled(row, enabled) {
+                return this.setDisabled(row, enabled, this.$options.endpoint + "/set_disabled", !!this.$options.routeMode);
+            },
+            invokeRowAction(action, row) {
+                if (action === "edit") this.invokeEdit(row);
+                if (action === "delete") this.invokeDelete(row);
+                if (action === "log") this.invokeSwitchLog(row);
+            },
+            saveForm(fields) {
+                const { uuid, name } = this.editModalData;
+                return this.saveConfiguration(this.$options.endpoint + (uuid ? "/edit" : "/create"),
+                    { ...fields, uuid, name, disabled: !this.editModalEnabled });
+            },
+        },
+    };
+    const routeList = {
+        mixins: [editableList],
+        routeMode: true,
+        computed: {
+            memberOptions: function () {
+                // 保留已配置但暂未加载或已失效的成员，避免打开编辑框时静默丢失配置。
+                const selected = (this.editModalData && this.editModalData.members) || [];
+                return Array.from(new Set((this.tunnelOptions || []).concat(selected)));
+            },
+        },
+        data() {
+            return { tunnelOptions: [] };
+        },
+        created() {
+            this.tableData();
+            this.axios.post("/api/tunnel/list", {}).then(({ data }) => {
+                if (data.code === 200) this.tunnelOptions = (data.data.list || []).map(t => t.name);
+            }).catch(this.showError);
+        },
+        methods: {
+            invokeSwitchLog(row) {
+                this.$refs.switchLog.open(row);
+            },
+        },
+    };
     const probeOverview = {
         data: function () {
             return { probeOverview: null, probeOverviewError: false, probeOverviewPending: false, probeOverviewRequestId: 0 };
@@ -300,5 +471,5 @@
             },
         },
     };
-    global.GotunUI = { base, list, components, probeOverview };
+    global.GotunUI = { base, list, editableList, routeList, components, probeOverview };
 })(window);

@@ -1,11 +1,12 @@
 package tun
 
 import (
-	"encoding/json"
-	"github.com/0990/gotun/core"
-	"github.com/0990/gotun/pkg/stats"
+	"context"
 	"io"
 	"net"
+
+	"github.com/0990/gotun/core"
+	"github.com/0990/gotun/pkg/stats"
 )
 
 type TCPConn struct {
@@ -17,27 +18,29 @@ func (c *TCPConn) ID() string {
 }
 
 func dialTCP(addr string, config string, readerCounter, writeCounter stats.Counter) (core.IStream, error) {
-	var cfg OutProtoTCP
-	if config != "" {
-		err := json.Unmarshal([]byte(config), &cfg)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	tcpConn, err := net.Dial("tcp", addr)
+	cfg, err := parseProtoConfig(config, OutProtoTCP{})
 	if err != nil {
 		return nil, err
 	}
-
-	conn := &StatsConn{Conn: tcpConn, readCounter: readerCounter, writeCounter: writeCounter}
-
-	err = tcpHeadAppend(conn, cfg.Head)
+	conn, err := dialTCPConn(context.Background(), addr, cfg.Head, readerCounter, writeCounter)
 	if err != nil {
 		return nil, err
 	}
-
 	return &TCPConn{Conn: conn}, nil
+}
+
+func dialTCPConn(ctx context.Context, addr, head string, readCounter, writeCounter stats.Counter) (net.Conn, error) {
+	var dialer net.Dialer
+	raw, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	conn := &StatsConn{Conn: raw, readCounter: readCounter, writeCounter: writeCounter}
+	if err := tcpHeadAppend(conn, head); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 func tcpHeadAppend(conn net.Conn, str string) error {

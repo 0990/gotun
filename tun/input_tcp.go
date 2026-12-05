@@ -1,140 +1,107 @@
 package tun
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/0990/gotun/pkg/stats"
-	"github.com/sirupsen/logrus"
 	"io"
 	"net"
 	"time"
+
+	"github.com/0990/gotun/pkg/stats"
+	"github.com/hashicorp/yamux"
+	"github.com/sirupsen/logrus"
 )
 
 type inputTCP struct {
-	inputBase
-
-	addr     string
-	cfg      InProtoTCP
-	listener net.Listener
-
-	readCounter  stats.Counter
-	writeCounter stats.Counter
+	listenerInput
+	addr, head                string
+	readCounter, writeCounter stats.Counter
+	mux                       bool
 }
 
-func NewInputTCP(addr string, extra string, readCounter, writeCounter stats.Counter) (*inputTCP, error) {
-	var cfg InProtoTCP
+type inputTcpMux struct{ *inputTCP }
 
-	if extra != "" {
-		err := json.Unmarshal([]byte(extra), &cfg)
-		if err != nil {
-			return nil, err
-		}
+func NewInputTCP(addr, extra string, readCounter, writeCounter stats.Counter) (*inputTCP, error) {
+	cfg, err := parseProtoConfig(extra, InProtoTCP{})
+	if err != nil {
+		return nil, err
 	}
-
-	return &inputTCP{
-		addr:         addr,
-		cfg:          cfg,
-		readCounter:  readCounter,
-		writeCounter: writeCounter,
-	}, nil
+	return &inputTCP{addr: addr, head: cfg.Head, readCounter: readCounter, writeCounter: writeCounter}, nil
 }
 
-func (p *inputTCP) Run() error {
-	lis, err := net.Listen("tcp", p.addr)
+func NewInputTcpMux(addr, extra string, readCounter, writeCounter stats.Counter) (*inputTcpMux, error) {
+	cfg, err := parseProtoConfig(extra, InProtoTCPMux{})
+	if err != nil {
+		return nil, err
+	}
+	return &inputTcpMux{&inputTCP{addr: addr, head: cfg.Head, readCounter: readCounter, writeCounter: writeCounter, mux: true}}, nil
+}
+
+func (p *listenerInput) listenTCP(addr string, handle func(net.Conn)) error {
+	lis, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
 	p.listener = lis
-	go p.serve()
+	go acceptLoop(p, lis.Accept, func(conn net.Conn) { go handle(conn) })
 	return nil
 }
 
-func (p *inputTCP) serve() {
-	var tempDelay time.Duration
-	for {
-		conn, err := p.listener.Accept()
-		if err != nil {
-			logrus.WithError(err).Error("HandleListener Accept")
-			if ne, ok := err.(*net.OpError); ok && ne.Temporary() {
-				if tempDelay == 0 {
-					tempDelay = 5 * time.Millisecond
-				} else {
-					tempDelay *= 2
-				}
-				if max := 1 * time.Second; tempDelay > max {
-					tempDelay = max
-				}
-				logrus.Errorf("http: Accept error: %v; retrying in %v", err, tempDelay)
-				time.Sleep(tempDelay)
-				continue
-			}
-			return
-		}
-		go p.handleConn(conn)
-	}
+func (p *inputTCP) Run() error {
+	return p.listenTCP(p.addr, p.handleConn)
 }
 
-func (p *inputTCP) handleConn(tcpConn net.Conn) {
-	conn := &StatsConn{
-		Conn:         tcpConn,
-		readCounter:  p.readCounter,
-		writeCounter: p.writeCounter,
-	}
+func (p *inputTCP) OnNewConn(conn net.Conn) error {
+	return tcpTrimHead(conn, p.head)
+}
 
-	err := p.OnNewConn(conn)
-	if err != nil {
-		if !errors.Is(err, io.EOF) {
-			logrus.WithFields(logrus.Fields{
-				"remote": conn.RemoteAddr(),
-				"local":  conn.LocalAddr(),
-			}).WithError(err).Debug("OnNewConn error,close conn")
+func (p *inputTCP) handleConn(raw net.Conn) {
+	conn := &StatsConn{Conn: raw, readCounter: p.readCounter, writeCounter: p.writeCounter}
+	if err := p.OnNewConn(conn); err != nil {
+		entry := logrus.WithFields(logrus.Fields{"remote": conn.RemoteAddr(), "local": conn.LocalAddr()}).WithError(err)
+		if p.mux {
+			entry.Error("校验连接头失败")
+		} else if !errors.Is(err, io.EOF) {
+			entry.Debug("校验连接头失败，关闭连接")
 		}
 		conn.Close()
 		return
 	}
-
-	c := &TCPConn{Conn: conn}
-	p.inputBase.OnNewStream(c)
-}
-
-func (p *inputTCP) Close() error {
-	if p.listener == nil {
-		return nil
+	if !p.mux {
+		p.OnNewStream(&TCPConn{Conn: conn})
+		return
 	}
-	return p.listener.Close()
-}
-
-func (p *inputTCP) OnNewConn(conn net.Conn) error {
-	err := tcpTrimHead(conn, p.cfg.Head)
+	defer conn.Close()
+	session, err := yamux.Server(conn, newYamuxConfig())
 	if err != nil {
-		return err
+		return
 	}
-	return nil
+	defer session.Close()
+	for {
+		stream, err := session.AcceptStream()
+		if err != nil || p.closed.Load() {
+			return
+		}
+		go p.OnNewStream(&TCPYamuxStream{stream})
+	}
 }
 
 func tcpTrimHead(conn net.Conn, str string) error {
-
-	trim := []byte(str)
-	if len(trim) == 0 {
+	if str == "" {
 		return nil
 	}
 
 	conn.SetReadDeadline(time.Now().Add(time.Second * 5))
 
-	data := make([]byte, len(trim))
-	n, err := io.ReadFull(conn, data)
+	data := make([]byte, len(str))
+	_, err := io.ReadFull(conn, data)
 	if err != nil {
 		return err
 	}
 
 	conn.SetReadDeadline(time.Time{})
 
-	if n != len(trim) {
-		return errors.New("read head trim failed")
-	}
-
-	if string(data) != string(trim) {
+	if string(data) != str {
 		return fmt.Errorf("head trim not match:%s", string(data))
 	}
 

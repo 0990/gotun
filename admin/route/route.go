@@ -8,18 +8,15 @@ package route
 import (
 	"compress/gzip"
 	"embed"
-	"encoding/json"
-	"fmt"
+	"io/fs"
+	"net/http"
+	// ----Import----
+
 	routectl "github.com/0990/gotun/admin/controller/route"
 	svcctl "github.com/0990/gotun/admin/controller/service"
 	"github.com/0990/gotun/admin/controller/tunnel"
-	"github.com/0990/gotun/admin/response"
 	"github.com/0990/gotun/server/service"
 	"github.com/0990/gotun/tun"
-	"io/fs"
-	"log"
-	"net/http"
-	// ----Import----
 )
 
 type gZipWriter struct {
@@ -48,65 +45,56 @@ func Register(assets embed.FS, listen string, mgr *tun.Manager, svcMgr *service.
 	h.HandleFunc("/api/auth/login", authMgr.HandleLogin)
 	h.HandleFunc("/api/auth/logout", authMgr.HandleLogout)
 	h.HandleFunc("/api/auth/session", authMgr.HandleSession)
-	// Default index.html
+	// 静态文件处理器可供所有请求复用。
+	fsys, _ := fs.Sub(assets, "admin/resource/dist")
+	handle := http.FileServer(http.FS(fsys))
 	h.HandleFunc("/", authMgr.RequirePageAuth(func(w http.ResponseWriter, r *http.Request) {
-		//Static file route
-		fsys, _ := fs.Sub(assets, "admin/resource/dist")
-		handle := http.FileServer(http.FS(fsys))
-		//handle := http.FileServer(http.Dir("admin/resource/dist"))
 		w.Header().Set("Content-Encoding", "gzip")
 
 		gz := gzip.NewWriter(w)
-		newWriter := &gZipWriter{
-			gz:             gz,
-			ResponseWriter: w,
-		}
 		defer gz.Close()
-		handle.ServeHTTP(newWriter, r)
+		handle.ServeHTTP(&gZipWriter{gz: gz, ResponseWriter: w}, r)
 	}))
+	protected := func(pattern string, handler http.HandlerFunc) {
+		h.HandleFunc(pattern, authMgr.RequireAuth(handler))
+	}
 	// Render Vue html component
-	h.HandleFunc("/render", authMgr.RequireAuth(renderWithAssets(assets)))
+	protected("/render", renderWithAssets(assets))
 	// ----Route-begin----
 
 	// Route tag tunnel
-	h.HandleFunc("/api/tunnel/list", authMgr.RequireAuth(tunnel.List(mgr, version)))
-	h.HandleFunc("/api/tunnel/delete", authMgr.RequireAuth(tunnel.Delete(mgr)))
-	h.HandleFunc("/api/tunnel/set_disabled", authMgr.RequireAuth(tunnel.SetDisabled(mgr)))
-	h.HandleFunc("/api/tunnel/create", authMgr.RequireAuth(tunnel.Create(mgr)))
-	h.HandleFunc("/api/tunnel/edit", authMgr.RequireAuth(tunnel.Edit(mgr)))
-	h.HandleFunc("/api/tunnel/import", authMgr.RequireAuth(tunnel.Import(mgr)))
-	h.HandleFunc("/api/tunnel/export", authMgr.RequireAuth(tunnel.Export(mgr)))
-	h.HandleFunc("/api/tunnel/check_server", authMgr.RequireAuth(tunnel.CheckServer(mgr)))
-	h.HandleFunc("/api/tunnel/quality", authMgr.RequireAuth(tunnel.Quality(mgr)))
-	h.HandleFunc("/api/tunnel/probe", authMgr.RequireAuth(tunnel.Probe(mgr)))
-	h.HandleFunc("/api/tunnel/probe_history", authMgr.RequireAuth(tunnel.ProbeHistory(mgr)))
-	h.HandleFunc("GET /api/tunnel/probe_overview", authMgr.RequireAuth(tunnel.ProbeOverview(mgr)))
-	h.HandleFunc("/api/tunnel/bandwidth", authMgr.RequireAuth(tunnel.Bandwidth(mgr)))
-	h.HandleFunc("/api/tunnel/mtr/stream", authMgr.RequireAuth(tunnel.MTRStream(mgr)))
+	protected("/api/tunnel/list", tunnel.List(mgr, version))
+	protected("/api/tunnel/delete", tunnel.Delete(mgr))
+	protected("/api/tunnel/set_disabled", tunnel.SetDisabled(mgr))
+	protected("/api/tunnel/create", tunnel.Create(mgr))
+	protected("/api/tunnel/edit", tunnel.Edit(mgr))
+	protected("/api/tunnel/import", tunnel.Import(mgr))
+	protected("/api/tunnel/export", tunnel.Export(mgr))
+	protected("/api/tunnel/check_server", tunnel.CheckServer(mgr))
+	protected("/api/tunnel/quality", tunnel.Quality(mgr))
+	protected("/api/tunnel/probe", tunnel.Probe(mgr))
+	protected("/api/tunnel/probe_history", tunnel.ProbeHistory(mgr))
+	protected("GET /api/tunnel/probe_overview", tunnel.ProbeOverview(mgr))
+	protected("/api/tunnel/bandwidth", tunnel.Bandwidth(mgr))
+	protected("/api/tunnel/mtr/stream", tunnel.MTRStream(mgr))
 
-	// Route tag smartrouting（智能路由-出口 output 模式）
-	h.HandleFunc("/api/route_output/list", authMgr.RequireAuth(routectl.List(mgr, tun.RouteModeOutput, version)))
-	h.HandleFunc("/api/route_output/create", authMgr.RequireAuth(routectl.Create(mgr, tun.RouteModeOutput)))
-	h.HandleFunc("/api/route_output/edit", authMgr.RequireAuth(routectl.Edit(mgr, tun.RouteModeOutput)))
-	h.HandleFunc("/api/route_output/delete", authMgr.RequireAuth(routectl.Delete(mgr, tun.RouteModeOutput)))
-	h.HandleFunc("/api/route_output/set_disabled", authMgr.RequireAuth(routectl.SetDisabled(mgr, tun.RouteModeOutput)))
-	h.HandleFunc("/api/route_output/switch_log", authMgr.RequireAuth(routectl.SwitchLog(mgr, tun.RouteModeOutput)))
-
-	// Route tag smartrouting（智能路由-入口 input 模式，透明转发）
-	h.HandleFunc("/api/route_input/list", authMgr.RequireAuth(routectl.List(mgr, tun.RouteModeInput, version)))
-	h.HandleFunc("GET /api/route_input/probe_overview", authMgr.RequireAuth(routectl.ProbeOverview(mgr)))
-	h.HandleFunc("/api/route_input/create", authMgr.RequireAuth(routectl.Create(mgr, tun.RouteModeInput)))
-	h.HandleFunc("/api/route_input/edit", authMgr.RequireAuth(routectl.Edit(mgr, tun.RouteModeInput)))
-	h.HandleFunc("/api/route_input/delete", authMgr.RequireAuth(routectl.Delete(mgr, tun.RouteModeInput)))
-	h.HandleFunc("/api/route_input/set_disabled", authMgr.RequireAuth(routectl.SetDisabled(mgr, tun.RouteModeInput)))
-	h.HandleFunc("/api/route_input/switch_log", authMgr.RequireAuth(routectl.SwitchLog(mgr, tun.RouteModeInput)))
+	for _, mode := range []string{tun.RouteModeOutput, tun.RouteModeInput} {
+		prefix := "/api/route_" + mode + "/"
+		protected(prefix+"list", routectl.List(mgr, mode, version))
+		protected(prefix+"create", routectl.Create(mgr, mode))
+		protected(prefix+"edit", routectl.Edit(mgr, mode))
+		protected(prefix+"delete", routectl.Delete(mgr, mode))
+		protected(prefix+"set_disabled", routectl.SetDisabled(mgr, mode))
+		protected(prefix+"switch_log", routectl.SwitchLog(mgr, mode))
+	}
+	protected("GET /api/route_input/probe_overview", routectl.ProbeOverview(mgr))
 
 	// Route tag service（内置服务实例）
-	h.HandleFunc("/api/service/list", authMgr.RequireAuth(svcctl.List(svcMgr, version)))
-	h.HandleFunc("/api/service/create", authMgr.RequireAuth(svcctl.Create(svcMgr)))
-	h.HandleFunc("/api/service/edit", authMgr.RequireAuth(svcctl.Edit(svcMgr)))
-	h.HandleFunc("/api/service/delete", authMgr.RequireAuth(svcctl.Delete(svcMgr)))
-	h.HandleFunc("/api/service/set_disabled", authMgr.RequireAuth(svcctl.SetDisabled(svcMgr)))
+	protected("/api/service/list", svcctl.List(svcMgr, version))
+	protected("/api/service/create", svcctl.Create(svcMgr))
+	protected("/api/service/edit", svcctl.Edit(svcMgr))
+	protected("/api/service/delete", svcctl.Delete(svcMgr))
+	protected("/api/service/set_disabled", svcctl.SetDisabled(svcMgr))
 	// ----Route-end----
 
 	go func() {
@@ -117,39 +105,10 @@ func Register(assets embed.FS, listen string, mgr *tun.Manager, svcMgr *service.
 	}()
 }
 
-func handleError(h func(w http.ResponseWriter, r *http.Request) error) func(w http.ResponseWriter,
-	r *http.Request) {
-
-	return func(w http.ResponseWriter, r *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{
-					Code: http.StatusInternalServerError,
-					Msg:  fmt.Sprintf("%v", err),
-				})
-
-				log.Printf("%s", msg)
-				w.Write(msg)
-			}
-		}()
-
-		err := h(w, r)
-		if err != nil {
-			log.Printf("%v", err)
-			msg, _ := json.Marshal(response.Ret{
-				Code: http.StatusInternalServerError,
-				Msg:  fmt.Sprintf("%v", err),
-			})
-			w.Write(msg)
-		}
-	}
-}
-
 func renderWithAssets(assets embed.FS) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		// 解析参数，映射到文件
-		err := request.ParseForm()
-		if err != nil {
+		if err := request.ParseForm(); err != nil {
 			panic(err.Error())
 		}
 
@@ -160,9 +119,7 @@ func renderWithAssets(assets embed.FS) http.HandlerFunc {
 
 		// 从view目录中寻找文件
 		body := readFile(assets, "admin/view"+path+".html")
-		_, err = writer.Write(body)
-
-		if err != nil {
+		if _, err := writer.Write(body); err != nil {
 			panic(err.Error())
 		}
 	}

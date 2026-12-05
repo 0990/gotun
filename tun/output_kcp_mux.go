@@ -2,36 +2,24 @@ package tun
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+
 	"github.com/0990/gotun/core"
 	"github.com/0990/gotun/pkg/stats"
 	"github.com/xtaci/smux"
-	"time"
 )
 
 func dialKCPBuilder(ctx context.Context, addr string, config string, readCounter, writeCounter stats.Counter) (core.IStreamMaker, error) {
-	var cfg KCPConfig
-	if config != "" {
-		err := json.Unmarshal([]byte(config), &cfg)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		cfg = defaultKCPConfig
+	cfg, err := parseProtoConfig(config, defaultKCPConfig)
+	if err != nil {
+		return nil, err
 	}
-
 	session, err := dialKCPConn(ctx, addr, cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	smuxConfig, err := newSmuxConfig(cfg.StreamBuf)
-	if err != nil {
-		return nil, err
-	}
-
-	smuxSess, err := smux.Client(session, smuxConfig)
+	smuxSess, err := newSmuxClient(session, cfg.StreamBuf)
 	if err != nil {
 		return nil, err
 	}
@@ -61,8 +49,4 @@ type KCPsmuxStream struct {
 
 func (p *KCPsmuxStream) ID() string {
 	return fmt.Sprintf("kcpsmuxstream-%d", p.Stream.ID())
-}
-
-func (p *KCPsmuxStream) SetReadDeadline(t time.Time) error {
-	return p.Stream.SetReadDeadline(t)
 }

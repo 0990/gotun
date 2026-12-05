@@ -3,7 +3,6 @@ package tun
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/0990/gotun/core"
 	"github.com/0990/gotun/pkg/stats"
@@ -21,12 +20,7 @@ func dialKCPXBuilder(ctx context.Context, addr string, config string, readCounte
 		return nil, err
 	}
 
-	smuxConfig, err := newSmuxConfig(cfg.StreamBuf)
-	if err != nil {
-		return nil, err
-	}
-
-	smuxSess, err := smux.Client(session, smuxConfig)
+	smuxSess, err := newSmuxClient(session, cfg.StreamBuf)
 	if err != nil {
 		return nil, err
 	}
@@ -56,8 +50,4 @@ type KCPXsmuxStream struct {
 
 func (p *KCPXsmuxStream) ID() string {
 	return fmt.Sprintf("kcpxsmuxstream-%d", p.Stream.ID())
-}
-
-func (p *KCPXsmuxStream) SetReadDeadline(t time.Time) error {
-	return p.Stream.SetReadDeadline(t)
 }

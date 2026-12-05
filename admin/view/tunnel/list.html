@@ -159,45 +159,8 @@
                             </td>
                             <td>
                                 <div class="g-row-actions">
-                                    <button
-                                        class="g-switch"
-                                        role="switch"
-                                        :aria-checked="!row.disabled ? 'true' : 'false'"
-                                        :aria-label="row.name + ' 启用状态'"
-                                        :disabled="!!mutationPending[row.name]"
-                                        @click.stop="invokeSetDisabled(row, row.disabled)"
-                                    ></button>
-                                    <i-dropdown
-                                        trigger="click"
-                                        placement="bottom-end"
-                                        transfer
-                                        @on-click="invokeRowAction($event, row)"
-                                        ><button
-                                            class="g-more"
-                                            :aria-label="row.name + ' 更多操作'"
-                                            aria-haspopup="menu"
-                                        >
-                                            <g-icon name="more"></g-icon></button
-                                        ><i-dropdown-menu slot="list"
-                                            ><i-dropdown-item name="view">查看详情</i-dropdown-item
-                                            ><i-dropdown-item name="history">探测历史</i-dropdown-item
-                                            ><i-dropdown-item name="edit">编辑配置</i-dropdown-item
-                                            ><i-dropdown-item
-                                                name="bandwidth"
-                                                :disabled="row.disabled || !!bandwidthPendingName"
-                                                >带宽测速</i-dropdown-item
-                                            ><i-dropdown-item
-                                                name="mtr"
-                                                :disabled="row.disabled || !!mtrPendingName"
-                                                >MTR 诊断</i-dropdown-item
-                                            ><i-dropdown-item name="export">导出配置</i-dropdown-item
-                                            ><i-dropdown-item name="clone" :disabled="clonePending"
-                                                >克隆隧道</i-dropdown-item
-                                            ><i-dropdown-item name="delete" divided
-                                                ><span class="g-danger">删除隧道</span></i-dropdown-item
-                                            ></i-dropdown-menu
-                                        ></i-dropdown
-                                    >
+                                    <g-row-toggle :row="row" :pending="mutationPending[row.name]" @toggle="invokeSetDisabled"></g-row-toggle>
+                                    <g-row-menu :row="row" unit="隧道" :bandwidth-pending="bandwidthPendingName" :mtr-pending="mtrPendingName" :clone-pending="clonePending" @action="invokeRowAction"></g-row-menu>
                                 </div>
                             </td>
                         </tr>
@@ -214,14 +177,7 @@
                                     ><span class="g-dot"></span>{{ stateLabel(row) }}</span
                                 >
                             </div>
-                            <button
-                                class="g-switch"
-                                role="switch"
-                                :aria-checked="!row.disabled ? 'true' : 'false'"
-                                :aria-label="row.name + ' 启用状态'"
-                                :disabled="!!mutationPending[row.name]"
-                                @click.stop="invokeSetDisabled(row, row.disabled)"
-                            ></button>
+                            <g-row-toggle :row="row" :pending="mutationPending[row.name]" @toggle="invokeSetDisabled"></g-row-toggle>
                         </div>
                         <div class="g-card-endpoints">
                             <div class="g-card-endpoint">
@@ -241,38 +197,8 @@
                         <div class="g-card-bottom">
                             <span class="g-subtext">{{ healthLabel(row.quality_status) }}<template v-if="row.bandwidth_status === 'ok'"> · {{ row.bandwidth_mbps }} Mbps</template></span>
                             <div class="g-card-buttons">
-                                <button class="g-btn-link" @click="invokeEdit(row)">编辑</button
-                                ><i-dropdown
-                                    trigger="click"
-                                    placement="bottom-end"
-                                    transfer
-                                    @on-click="invokeRowAction($event, row)"
-                                    ><button
-                                        class="g-more"
-                                        :aria-label="row.name + ' 更多操作'"
-                                        aria-haspopup="menu"
-                                    >
-                                        <g-icon name="more"></g-icon></button
-                                    ><i-dropdown-menu slot="list"
-                                        ><i-dropdown-item name="view">查看详情</i-dropdown-item
-                                        ><i-dropdown-item name="history">探测历史</i-dropdown-item
-                                        ><i-dropdown-item name="edit">编辑配置</i-dropdown-item
-                                        ><i-dropdown-item
-                                            name="bandwidth"
-                                            :disabled="row.disabled || !!bandwidthPendingName"
-                                            >带宽测速</i-dropdown-item
-                                        ><i-dropdown-item
-                                            name="mtr"
-                                            :disabled="row.disabled || !!mtrPendingName"
-                                            >MTR 诊断</i-dropdown-item
-                                        ><i-dropdown-item name="export">导出配置</i-dropdown-item
-                                        ><i-dropdown-item name="clone" :disabled="clonePending"
-                                            >克隆隧道</i-dropdown-item
-                                        ><i-dropdown-item name="delete" divided
-                                            ><span class="g-danger">删除隧道</span></i-dropdown-item
-                                        ></i-dropdown-menu
-                                    ></i-dropdown
-                                >
+                                <button class="g-btn-link" @click="invokeEdit(row)">编辑</button>
+                                <g-row-menu :row="row" unit="隧道" :bandwidth-pending="bandwidthPendingName" :mtr-pending="mtrPendingName" :clone-pending="clonePending" @action="invokeRowAction"></g-row-menu>
                             </div>
                         </div>
                     </article>
@@ -295,9 +221,9 @@
                 ><span>检测地址</span><i-input v-model="targetAddr" placeholder="127.0.0.1:1080"></i-input
             ></label>
             <div class="g-tool-grid">
-                <button class="g-btn" @click="invokeEchoCheck">Echo 检测</button
-                ><button class="g-btn" @click="invokeSocks5Check">SOCKS5 检测</button
-                ><button class="g-btn" @click="invokeHttpProxyCheck">HTTP 检测</button>
+                <button class="g-btn" @click="invokeCheckServer('echo')">Echo 检测</button
+                ><button class="g-btn" @click="invokeCheckServer('socks5')">SOCKS5 检测</button
+                ><button class="g-btn" @click="invokeCheckServer('httpproxy')">HTTP 检测</button>
             </div>
             <div class="g-form-section">健康探测</div>
             <div class="g-inline-check">
@@ -353,6 +279,7 @@
 </template>
 <script type="text/javascript">
 module.exports = {
+    endpoint: "/api/tunnel",
     mixins: [window.GotunUI.list, window.GotunUI.probeOverview],
     probeOverviewEndpoint: "/api/tunnel/probe_overview",
     components: {
@@ -361,13 +288,10 @@ module.exports = {
     },
     data: function () {
         return {
-            main_data: [],
             statusFilter: "running",
             historyTarget: null,
             toolsModal: false,
             targetAddr: "127.0.0.1:1080",
-            pageTotal: 0,
-            pageSize: 0,
             probeEnabled: false,
             probeTimer: null,
             probeRefreshTimer: null,
@@ -390,31 +314,8 @@ module.exports = {
             mtrResizeTimer: null,
             viewModal: false,
             viewModalData: {},
-            deleteModal: false,
-            deleteModalData: {},
-            currentRow: null,
             clonePending: false,
             listRefreshTimer: null,
-            routePage: this.page ? this.page : "",
-            info: {},
-            search_fields: [],
-            fields_type: {
-                name: "string",
-                input: "string",
-                mode: "string",
-                in_proto_cfg: "string",
-                in_decrypt_mode: "string",
-                in_decrypt_key: "string",
-                in_extend: "string",
-
-                output: "string",
-                out_proto_cfg: "string",
-                out_crypt_mode: "string",
-                out_crypt_key: "string",
-                out_extend: "string",
-
-                created_at: "string",
-            },
         };
     },
     props: ["page"],
@@ -425,7 +326,7 @@ module.exports = {
     },
     methods: {
         invokeRowAction: function (action, row) {
-            this.onCurrentChange(row);
+            this.syncTargetAddr(row);
             const handlers = {
                 view: "invokeView",
                 history: "invokeProbeHistory",
@@ -440,12 +341,6 @@ module.exports = {
         },
         invokeProbeHistory: function (row) {
             this.historyTarget = { uuid: row.uuid, name: row.name };
-        },
-        healthColor: function (h) {
-            if (h === "up") return "green";
-            if (h === "degraded") return "orange";
-            if (h === "down") return "red";
-            return "default";
         },
         healthLabel: function (h) {
             return (
@@ -473,34 +368,16 @@ module.exports = {
             }
             return item;
         },
-        scheduleProbeListRefresh: function (delayMS) {
-            if (this.probeRefreshTimer) {
-                clearTimeout(this.probeRefreshTimer);
-            }
-            this.probeRefreshTimer = setTimeout(() => {
-                this.probeRefreshTimer = null;
+        tableData() {
+            return this.loadList(this.$options.endpoint + "/list", this.normalizeTunnelRow);
+        },
+        // 服务异步启动，延迟刷新避免抓到中间态。停止探测时只取消探测触发的刷新。
+        refreshListDelayed(timer = "listRefreshTimer") {
+            clearTimeout(this[timer]);
+            this[timer] = setTimeout(() => {
+                this[timer] = null;
                 this.tableData();
-            }, delayMS || 300);
-        },
-        tableData: function () {
-            return this.loadList("/api/tunnel/list", (item) => this.normalizeTunnelRow(item));
-        },
-        invokeChangePage: function (page) {
-            this.$router.push({ query: { page: page } });
-        },
-        invokeFlushList: function () {
-            this.tableData();
-        },
-        // 启用/新建/编辑/删除/导入/克隆等操作后，后端会异步重建并启动 Service，
-        // 立即刷新会抓到 output run... 等启动中间态；延迟片刻再刷新，等服务进入 running。
-        refreshListDelayed: function (delayMS) {
-            if (this.listRefreshTimer) {
-                clearTimeout(this.listRefreshTimer);
-            }
-            this.listRefreshTimer = setTimeout(() => {
-                this.listRefreshTimer = null;
-                this.tableData();
-            }, delayMS || 300);
+            }, 300);
         },
         invokeProbeToggle: function () {
             if (this.probeEnabled) {
@@ -518,37 +395,26 @@ module.exports = {
             }, 1000);
             this.$Message.success("已开启健康探测");
         },
-        fireProbe: function (sessionId) {
-            if (sessionId !== this.probeSessionId || !this.probeEnabled || this.probePending) {
-                return;
-            }
+        async fireProbe(sessionId) {
+            const active = () => sessionId === this.probeSessionId && this.probeEnabled;
+            if (!active() || this.probePending) return;
             this.probePending = true;
-            this.axios
-                .post("/api/tunnel/probe")
-                .then((response) => {
-                    if (sessionId !== this.probeSessionId || !this.probeEnabled) {
-                        return;
-                    }
-                    if (response.data.code !== 200) {
-                        this.$Message.error(response.data.msg);
-                        this.stopProbeLoop();
-                        return;
-                    }
-                    this.scheduleProbeListRefresh(300);
-                })
-                .catch((error) => {
-                    if (sessionId !== this.probeSessionId || !this.probeEnabled) {
-                        return;
-                    }
-                    const msg = error && error.message ? error.message : "probe request failed";
-                    this.$Message.error(msg);
+            try {
+                const { data } = await this.axios.post("/api/tunnel/probe");
+                if (!active()) return;
+                if (data.code !== 200) {
+                    this.$Message.error(data.msg);
                     this.stopProbeLoop();
-                })
-                .finally(() => {
-                    if (sessionId === this.probeSessionId) {
-                        this.probePending = false;
-                    }
-                });
+                    return;
+                }
+                this.refreshListDelayed("probeRefreshTimer");
+            } catch (error) {
+                if (!active()) return;
+                this.$Message.error(error?.message || "probe request failed");
+                this.stopProbeLoop();
+            } finally {
+                if (sessionId === this.probeSessionId) this.probePending = false;
+            }
         },
         stopProbeLoop: function () {
             this.probeSessionId += 1;
@@ -562,15 +428,6 @@ module.exports = {
                 this.probeRefreshTimer = null;
             }
             this.probePending = false;
-        },
-        invokeEchoCheck: function () {
-            this.invokeCheckServer("echo");
-        },
-        invokeSocks5Check: function () {
-            this.invokeCheckServer("socks5");
-        },
-        invokeHttpProxyCheck: function () {
-            this.invokeCheckServer("httpproxy");
         },
         invokeCheckServer: function (serverType) {
             const targetAddr = this.targetAddr.trim();
@@ -609,10 +466,6 @@ module.exports = {
                 });
         },
 
-        invokeDetail: function (row) {
-            // console.info(this.$route)
-            this.$router.push({ path: "/tunnel/detail", query: { id: row.id } });
-        },
         invokeEdit: function (row) {
             this.$router.push({ path: "/tunnel/edit", query: { name: row.name } });
         },
@@ -770,69 +623,31 @@ module.exports = {
             });
             return this.mtrTerminalLoader;
         },
-        ensureMTRTerminal: function () {
-            return this.ensureMTRTerminalAssets().then(() => {
-                return new Promise((resolve, reject) => {
-                    this.$nextTick(() => {
-                        try {
-                            if (this.mtrTerminal) {
-                                this.mtrTerminal.dispose();
-                                this.mtrTerminal = null;
-                            }
-                            const el = this.$refs.mtrTerminal;
-                            if (!el) {
-                                reject(new Error("terminal container missing"));
-                                return;
-                            }
-                            const terminal = new window.Terminal({
-                                cols: 220,
-                                rows: 40,
-                                disableStdin: true,
-                                cursorBlink: false,
-                                convertEol: false,
-                                fontFamily: "Consolas, Menlo, monospace",
-                                fontSize: 15,
-                                theme: {
-                                    background: "#111111",
-                                    foreground: "#f3f3f3",
-                                },
-                            });
-                            terminal.open(el);
-                            terminal.reset();
-                            this.mtrTerminal = terminal;
-                            this.refreshMTRTerminalLayout();
-                            resolve();
-                        } catch (e) {
-                            reject(e);
-                        }
-                    });
-                });
+        async ensureMTRTerminal() {
+            await this.ensureMTRTerminalAssets();
+            await this.$nextTick();
+            this.mtrTerminal?.dispose();
+            this.mtrTerminal = null;
+            const el = this.$refs.mtrTerminal;
+            if (!el) throw new Error("terminal container missing");
+            const terminal = new window.Terminal({
+                cols: 220, rows: 40, disableStdin: true, cursorBlink: false, convertEol: false,
+                fontFamily: "Consolas, Menlo, monospace", fontSize: 15,
+                theme: { background: "#111111", foreground: "#f3f3f3" },
             });
+            terminal.open(el);
+            terminal.reset();
+            this.mtrTerminal = terminal;
+            this.refreshMTRTerminalLayout();
         },
-        getMTRTerminalCellSize: function () {
-            if (!this.mtrTerminal) {
-                return null;
-            }
+        getMTRTerminalCellSize() {
+            if (!this.mtrTerminal) return null;
             try {
-                const core = this.mtrTerminal._core;
-                const dims =
-                    core &&
-                    core._renderService &&
-                    core._renderService.dimensions &&
-                    core._renderService.dimensions.css;
-                const cell = dims && dims.cell;
-                if (cell && cell.width && cell.height) {
-                    return {
-                        width: cell.width,
-                        height: cell.height,
-                    };
-                }
-            } catch (e) {}
-            const fontSize = Number(this.mtrTerminal.options && this.mtrTerminal.options.fontSize) || 15;
-            return {
-                width: Math.max(fontSize * 0.62, 8),
-                height: Math.max(Math.round(fontSize * 1.5), 18),
-            };
+                const cell = this.mtrTerminal._core?._renderService?.dimensions?.css?.cell;
+                if (cell?.width && cell.height) return cell;
+            } catch (_) {}
+            const fontSize = Number(this.mtrTerminal.options?.fontSize) || 15;
+            return { width: Math.max(fontSize * 0.62, 8), height: Math.max(Math.round(fontSize * 1.5), 18) };
         },
         refreshMTRTerminalLayout: function () {
             this.$nextTick(() => {
@@ -937,14 +752,7 @@ module.exports = {
             });
 
             source.onerror = () => {
-                if (
-                    this.mtrStatus === "done" ||
-                    this.mtrStatus === "error" ||
-                    this.mtrStatus === "timeout" ||
-                    this.mtrStatus === "stopped"
-                ) {
-                    return;
-                }
+                if (["done", "error", "timeout", "stopped"].includes(this.mtrStatus)) return;
                 this.appendMTRError("[error] mtr stream disconnected");
                 this.mtrStatus = "error";
                 this.closeMTRSource();
@@ -962,18 +770,9 @@ module.exports = {
         },
         decodeBase64Chunk: function (base64) {
             const binary = window.atob(base64);
-            const bytes = new Uint8Array(binary.length);
-            for (let i = 0; i < binary.length; i++) {
-                bytes[i] = binary.charCodeAt(i);
-            }
-            if (window.TextDecoder) {
-                return new window.TextDecoder("utf-8").decode(bytes);
-            }
-            let result = "";
-            for (let i = 0; i < bytes.length; i++) {
-                result += String.fromCharCode(bytes[i]);
-            }
-            return result;
+            if (!window.TextDecoder) return binary;
+            const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+            return new window.TextDecoder("utf-8").decode(bytes);
         },
         closeMTRSource: function () {
             if (this.mtrSource) {
@@ -1086,85 +885,37 @@ module.exports = {
             }
             return candidate;
         },
-        invokeImport: function () {
-            var self = this;
-            var inputEl = document.getElementById("input");
-            var files = inputEl ? inputEl.files : null;
-            if (!files || files.length === 0) {
+        async invokeImport() {
+            const input = this.$refs.importFile;
+            if (!input?.files.length) {
                 this.$Message.warning("请先选择.tun配置文件");
                 return;
             }
-
-            var readFile = function (file) {
-                return new Promise(function (resolve, reject) {
-                    var reader = new FileReader();
-                    reader.onload = function (event) {
-                        var text = event.target.result;
-                        try {
-                            JSON.parse(text);
-                        } catch (e) {
-                            reject(new Error(file.name + ": 不是有效的JSON配置"));
-                            return;
-                        }
-                        resolve(text);
-                    };
-                    reader.onerror = function () {
-                        reject(new Error(file.name + ": 读取文件失败"));
-                    };
-                    reader.readAsText(file);
-                });
-            };
-
-            var importFile = function (file) {
-                return readFile(file).then(function (text) {
-                    return self.axios.post("/api/tunnel/import", text).then(function (response) {
-                        if (response.data.code !== 200) {
-                            throw new Error(file.name + ": " + (response.data.msg || "import failed"));
-                        }
-                    });
-                });
-            };
-
-            var tasks = [];
-            for (let i = 0, numFiles = files.length; i < numFiles; i++) {
-                tasks.push(importFile(files[i]));
-            }
-
-            Promise.all(tasks)
-                .then(function () {
-                    self.$Message.success("导入成功");
-                })
-                .catch(function (error) {
-                    self.$Message.error(error && error.message ? error.message : "导入失败");
-                })
-                .then(function () {
-                    self.refreshListDelayed();
-                    if (inputEl) {
-                        inputEl.value = "";
+            try {
+                await Promise.all(Array.from(input.files, async file => {
+                    const text = await file.text().catch(() => { throw new Error(file.name + ": 读取文件失败"); });
+                    try {
+                        JSON.parse(text);
+                    } catch {
+                        throw new Error(file.name + ": 不是有效的JSON配置");
                     }
-                });
+                    const { data } = await this.axios.post("/api/tunnel/import", text);
+                    if (data.code !== 200) throw new Error(file.name + ": " + (data.msg || "import failed"));
+                }));
+                this.$Message.success("导入成功");
+            } catch (error) {
+                this.$Message.error(error?.message || "导入失败");
+            } finally {
+                this.refreshListDelayed();
+                input.value = "";
+            }
         },
         invokeCreate: function () {
             this.$router.push({ path: "/tunnel/create" });
         },
-        invokeDelete: function (row) {
-            // modal
-            this.deleteModal = true;
-            this.deleteModalData = row;
-        },
-        invokeConfirmDelete: function () {
-            this.axios
-                .post("/api/tunnel/delete", { name: this.deleteModalData.name })
-                .then((response) => {
-                    if (response.data.code !== 200) {
-                        this.showError(response.data.msg);
-                        return;
-                    }
-                    this.deleteModal = false;
-                    this.deleteModalData = {};
-                    this.refreshListDelayed();
-                })
-                .catch(this.showError);
+        afterDelete() {
+            this.deleteModalData = {};
+            this.refreshListDelayed();
         },
         invokeView: function (row) {
             this.axios
@@ -1195,29 +946,11 @@ module.exports = {
                 })
                 .catch(this.showError);
         },
-        onCurrentChange: function (row) {
-            this.currentRow = row || null;
-            this.syncTargetAddr(row);
-        },
         // 选中行后，把右上角检测目标同步为该 tunnel input 的监听地址（127.0.0.1 + 监听端口）
         syncTargetAddr: function (row) {
             if (!row || !row.input) return;
             const port = row.input.slice(row.input.lastIndexOf(":") + 1).trim();
             if (port) this.targetAddr = "127.0.0.1:" + port;
-        },
-        verifyFieldType: function () {
-            for (var name in this.info) {
-                if (this.fields_type[name] === "number") {
-                    if (isNaN(this.info[name])) {
-                        alert(name + " is not a number");
-                        return false;
-                    }
-                    this.info[name] = Number(this.info[name]);
-                } else if (this.fields_type[name] === "string") {
-                    this.info[name] = String(this.info[name]);
-                }
-            }
-            return true;
         },
     },
     created: function () {

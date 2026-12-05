@@ -264,7 +264,7 @@ const server = http.createServer(async (req, res) => {
             const component = url.searchParams.get("path");
             assert.match(
                 component,
-                /^\/(layout\/default|shared\/probe_(history|overview)|tunnel\/(list|create|edit)|route_(input|output)\/list|service\/list)$/,
+                /^\/(layout\/default|shared\/(probe_history|probe_overview|tunnel_form)|tunnel\/(list|create|edit)|route_(input|output)\/list|service\/list)$/,
             );
             file = path.join(root, "admin/view", component + ".html");
         } else if (url.pathname === "/login") file = path.join(root, "admin/view/login.html");
@@ -882,6 +882,19 @@ async function main() {
         await overflow();
         await screenshot("small-mobile-form");
         await readableText();
+        // 新建和编辑共用同一个表单，确保新建走独立端点且保留原协议默认值。
+        await goto("tunnel");
+        await page.getByRole("button", { name: "新建隧道", exact: true }).click();
+        await page.locator(".g-form-panel").waitFor();
+        assert.equal(await page.locator(".g-field input").first().inputValue(), "tcp客户端");
+        await page.getByRole("button", { name: "保存配置", exact: true }).click();
+        await page.locator(".g-card").getByText("tcp客户端", { exact: true }).waitFor();
+        const created = writes.find(w => w.kind === "tunnel" && w.action === "create").payload;
+        assert.equal("uuid" in created, false);
+        assert.equal(created.input, "tcp@0.0.0.0:4000");
+        assert.equal(created.output, "tcp_mux@127.0.0.1:9999");
+        assert.equal(created.out_crypt_key, "goodweather");
+        assert.deepEqual(JSON.parse(created.out_extend), { mux_conn: 10, frame_header_enable: true });
         await page.route("**/api/auth/session", (route) =>
             route.fulfill({ json: { code: 200, data: { authenticated: false } } }),
         );

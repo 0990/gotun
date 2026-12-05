@@ -4,7 +4,6 @@ import (
 	"crypto/cipher"
 	"errors"
 	"io"
-	"net"
 	"time"
 
 	"github.com/0990/gotun/core"
@@ -69,18 +68,13 @@ func (c *CryptoHelper) Pipe(dst, src core.IStream) {
 }
 
 func (c *CryptoHelper) PipePrepared(dst, src core.IStream) {
-	srcLocalAddr := src.LocalAddr()
-	srcRemoteAddr := src.RemoteAddr()
-	dstLocalAddr := dst.LocalAddr()
-	dstRemoteAddr := dst.RemoteAddr()
-
 	id := util.TraceID(4)
 	log := logrus.WithFields(logrus.Fields{
-		"inLocal":   srcLocalAddr,
-		"inRemote":  srcRemoteAddr,
+		"inLocal":   src.LocalAddr(),
+		"inRemote":  src.RemoteAddr(),
 		"in":        src.ID(),
-		"outLocal":  dstLocalAddr,
-		"outRemote": dstRemoteAddr,
+		"outLocal":  dst.LocalAddr(),
+		"outRemote": dst.RemoteAddr(),
 		"out":       dst.ID(),
 		"id":        id,
 	})
@@ -95,22 +89,14 @@ func (c *CryptoHelper) PipePrepared(dst, src core.IStream) {
 		}).Debug("stream closed")
 	}()
 
-	err := c.pipePrepared(dst, src, id)
-	if err != nil {
-		if !errors.Is(err, io.EOF) {
-			closeReason = err.Error()
-			//log.WithError(err).Debug("pipe end")
-		}
+	if err := c.pipePrepared(dst, src, id); err != nil && !errors.Is(err, io.EOF) {
+		closeReason = err.Error()
 	}
 }
 
 func (c *CryptoHelper) pipePrepared(dst, src core.IStream, id string) error {
 	if h, ok := findCustomCopy(src); ok {
-		err := h.CustomCopy(src, dst, id)
-		if err != nil {
-			return err
-		}
-		return nil
+		return h.CustomCopy(src, dst, id)
 	}
 
 	return core.Pipe(src, dst, time.Second*300)
@@ -136,17 +122,12 @@ func (c *CryptoHelper) DstReaderWriter(rw io.ReadWriter) (io.ReadWriter, error) 
 	return crypto.NewReaderWriter(rw, c.dstMode, c.dstAead)
 }
 
+// 包装层只重写读写，地址、流标识、截止时间和关闭操作委托给底层流。
+type stream = core.IStream
+
 type CryptoStream struct {
-	rw     io.ReadWriter
-	stream core.IStream
-}
-
-func (p *CryptoStream) SetReadDeadline(t time.Time) error {
-	return p.stream.SetReadDeadline(t)
-}
-
-func (p *CryptoStream) Close() error {
-	return p.stream.Close()
+	stream
+	rw io.ReadWriter
 }
 
 func (p *CryptoStream) Read(b []byte) (int, error) {
@@ -157,40 +138,20 @@ func (p *CryptoStream) Write(b []byte) (int, error) {
 	return p.rw.Write(b)
 }
 
-func (p *CryptoStream) ID() string {
-	return p.stream.ID()
-}
-
-func (p *CryptoStream) LocalAddr() net.Addr {
-	return p.stream.LocalAddr()
-}
-
-func (p *CryptoStream) RemoteAddr() net.Addr {
-	return p.stream.RemoteAddr()
+func wrapCrypto(s core.IStream, mode crypto.Mode, aead cipher.AEAD) (core.IStream, error) {
+	rw, err := crypto.NewReaderWriter(s, mode, aead)
+	if err != nil {
+		return nil, err
+	}
+	return &CryptoStream{stream: s, rw: rw}, nil
 }
 
 func (c *CryptoHelper) SrcCrypto(s core.IStream) (core.IStream, error) {
-	rw, err := crypto.NewReaderWriter(s, c.srcMode, c.srcAead)
-	if err != nil {
-		return nil, err
-	}
-
-	return &CryptoStream{
-		rw:     rw,
-		stream: s,
-	}, nil
+	return wrapCrypto(s, c.srcMode, c.srcAead)
 }
 
 func (c *CryptoHelper) DstCrypto(s core.IStream) (core.IStream, error) {
-	rw, err := crypto.NewReaderWriter(s, c.dstMode, c.dstAead)
-	if err != nil {
-		return nil, err
-	}
-
-	return &CryptoStream{
-		rw:     rw,
-		stream: s,
-	}, nil
+	return wrapCrypto(s, c.dstMode, c.dstAead)
 }
 
 func (c *CryptoHelper) WrapSrc(s core.IStream) (core.IStream, error) {

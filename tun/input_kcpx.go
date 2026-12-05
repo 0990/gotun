@@ -1,23 +1,30 @@
 package tun
 
 import (
+	"net"
+
 	"github.com/0990/gotun/core"
 	kcpx "github.com/0990/kcpx-go"
-	"github.com/sirupsen/logrus"
-	"net"
-	"sync/atomic"
-	"time"
+	"github.com/xtaci/smux"
 )
 
 type inputKCPX struct {
-	inputBase
-
-	addr string
-	cfg  KCPXConfig
-
+	listenerInput
+	addr       string
+	cfg        KCPXConfig
 	packetConn *net.UDPConn
-	listener   *kcpx.Listener
-	close      int32
+	mux        bool
+}
+
+type inputKCPXMux struct{ *inputKCPX }
+
+func NewInputKCPXMux(addr, extra string) (*inputKCPXMux, error) {
+	p, err := NewInputKCPX(addr, extra)
+	if err != nil {
+		return nil, err
+	}
+	p.mux = true
+	return &inputKCPXMux{p}, nil
 }
 
 func NewInputKCPX(addr string, extra string) (*inputKCPX, error) {
@@ -53,61 +60,23 @@ func (p *inputKCPX) Run() error {
 	p.packetConn = conn
 	p.listener = lis
 
-	go p.serve()
+	go acceptLoop(&p.listenerInput, lis.AcceptKCP, func(conn *kcpx.Conn) {
+		applyKCPXSessionConfig(conn.Session(), p.cfg)
+		if p.mux {
+			go p.serveSmux(conn, p.cfg.StreamBuf, func(s *smux.Stream) core.IStream { return &KCPXsmuxStream{Stream: s} })
+		} else {
+			go p.OnNewStream(&KCPXConn{Conn: conn})
+		}
+	})
 	return nil
 }
 
 func (p *inputKCPX) Close() error {
-	atomic.StoreInt32(&p.close, 1)
-
-	var retErr error
-	if p.listener != nil {
-		if err := p.listener.Close(); err != nil && retErr == nil {
-			retErr = err
-		}
-	}
+	err := p.listenerInput.Close()
 	if p.packetConn != nil {
-		if err := p.packetConn.Close(); err != nil && retErr == nil {
-			retErr = err
+		if sockErr := p.packetConn.Close(); err == nil {
+			err = sockErr
 		}
 	}
-	return retErr
-}
-
-func (p *inputKCPX) serve() {
-	var tempDelay time.Duration
-	for {
-		conn, err := p.listener.AcceptKCP()
-		if err != nil {
-			if atomic.LoadInt32(&p.close) == 1 {
-				return
-			}
-
-			logrus.WithError(err).Error("HandleListener Accept")
-			if ne, ok := err.(*net.OpError); ok && ne.Temporary() {
-				if tempDelay == 0 {
-					tempDelay = 5 * time.Millisecond
-				} else {
-					tempDelay *= 2
-				}
-				if max := 1 * time.Second; tempDelay > max {
-					tempDelay = max
-				}
-				logrus.Errorf("http: Accept error: %v; retrying in %v", err, tempDelay)
-				time.Sleep(tempDelay)
-				continue
-			}
-			return
-		}
-
-		applyKCPXSessionConfig(conn.Session(), p.cfg)
-		go p.handleConn(conn)
-	}
-}
-
-func (p *inputKCPX) handleConn(conn *kcpx.Conn) {
-	s := &KCPXConn{Conn: conn}
-	go func(stream core.IStream) {
-		p.inputBase.OnNewStream(stream)
-	}(s)
+	return err
 }

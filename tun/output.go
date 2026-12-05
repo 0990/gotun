@@ -3,14 +3,15 @@ package tun
 import (
 	"context"
 	"errors"
+	"sync/atomic"
+	"time"
+
 	"github.com/0990/gotun/core"
 	"github.com/0990/gotun/pkg/stats"
 	"github.com/0990/gotun/pkg/util"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/sirupsen/logrus"
-	"sync/atomic"
-	"time"
 )
 
 var (
@@ -82,24 +83,17 @@ func NewOutput(name string, output string, config string, extendStr string, read
 		return nil, errors.New("unknown protocol")
 	}
 
-	var o Output
-	o.makeStream = makeStream
-	o.makeStreamMaker = makeStreamMaker
-	o.addr = addr
-	o.config = config
-	o.poolNum = extend.MuxConn
-	o.autoExpire = extend.AutoExpire
-	o.readCounter = readCounter
-	o.writeCounter = writeCounter
-	o.name = name
-	o.extend = extend
-	o.quality = NewQualityTracker(name, addr, readCounter, writeCounter, extend.FrameHeaderEnable, extend.ProbeWindowSize)
-	err = o.CheckCfg()
-	if err != nil {
+	o := &Output{
+		makeStream: makeStream, makeStreamMaker: makeStreamMaker,
+		name: name, addr: addr, config: config, extend: extend,
+		poolNum: extend.MuxConn, autoExpire: extend.AutoExpire,
+		readCounter: readCounter, writeCounter: writeCounter,
+		quality: NewQualityTracker(name, addr, readCounter, writeCounter, extend.FrameHeaderEnable, extend.ProbeWindowSize),
+	}
+	if err := o.CheckCfg(); err != nil {
 		return nil, err
 	}
-
-	return &o, nil
+	return o, nil
 }
 
 type Output struct {
@@ -172,83 +166,47 @@ func (p *Output) getStream(trackQuality bool, purpose string) (core.IStream, err
 		openStreamHistogram.WithLabelValues(status).Observe(duration)
 	}()
 
-	if p.makeStream != nil {
-		status = "makeStream"
-		if purpose != "" {
-			status = purpose + "_makeStream"
-		}
-		stream, err := p.makeStream(p.addr, p.config, p.readCounter, p.writeCounter)
-		if err != nil {
-			if trackQuality {
-				p.quality.RecordOpenFailure()
-			}
-			return nil, err
-		}
-		if trackQuality {
-			p.quality.RecordOpenSuccess()
-			return p.wrapQualityStream(stream), nil
-		}
-		return stream, nil
-	}
-
-	if p.poolNum <= 0 {
-		return nil, errors.New("poolnum<=0")
-	}
-
-	idx, maker, ok := p.getStreamMaker()
-	if ok {
-		status = "openStream"
-		if purpose != "" {
-			status = purpose + "_openStream"
-		}
-		connStreamGauge.WithLabelValues(util.ToString(idx)).Add(1)
-		stream, err := maker.OpenStream()
-		if err != nil {
-			p.invalidateMaker(idx)
-			if trackQuality {
-				p.quality.RecordOpenFailure()
-			}
-			return nil, err
-		}
-		if trackQuality {
-			p.quality.RecordOpenSuccess()
-			return p.wrapQualityStream(stream), nil
-		}
-		return stream, nil
-	}
-
-	logrus.Warn("start waitStreamMakerCreated")
-	idx, maker, err := p.waitStreamMakerCreated()
-	if err == nil {
-		status = "waitMaker"
-		if purpose != "" {
-			status = purpose + "_waitMaker"
-		}
-		connStreamGauge.WithLabelValues(util.ToString(idx)).Add(1)
-		stream, openErr := maker.OpenStream()
-		if openErr != nil {
-			p.invalidateMaker(idx)
-			if trackQuality {
-				p.quality.RecordOpenFailure()
-			}
-			return nil, openErr
-		}
-		if trackQuality {
-			p.quality.RecordOpenSuccess()
-			return p.wrapQualityStream(stream), nil
-		}
-		return stream, nil
-	}
-
-	status = "returnError"
+	var stream core.IStream
+	var err error
 	if purpose != "" {
-		status = purpose + "_returnError"
+		purpose += "_"
 	}
-	logrus.WithError(err).Warn("waitStreamMakerCreated failed")
+	if p.makeStream != nil {
+		status = purpose + "makeStream"
+		stream, err = p.makeStream(p.addr, p.config, p.readCounter, p.writeCounter)
+	} else {
+		if p.poolNum <= 0 {
+			return nil, errors.New("poolnum<=0")
+		}
+		status = purpose + "openStream"
+		idx, maker, ok := p.getStreamMaker()
+		if !ok {
+			logrus.Warn("等待创建复用连接")
+			idx, maker, err = p.waitStreamMakerCreated()
+			status = purpose + "waitMaker"
+		}
+		if err != nil {
+			status = purpose + "returnError"
+			logrus.WithError(err).Warn("等待创建复用连接失败")
+		} else {
+			connStreamGauge.WithLabelValues(util.ToString(idx)).Inc()
+			stream, err = maker.OpenStream()
+			if err != nil {
+				p.invalidateMaker(idx)
+			}
+		}
+	}
+	if err != nil {
+		if trackQuality {
+			p.quality.RecordOpenFailure()
+		}
+		return nil, err
+	}
 	if trackQuality {
-		p.quality.RecordOpenFailure()
+		p.quality.RecordOpenSuccess()
+		stream = p.wrapQualityStream(stream)
 	}
-	return nil, err
+	return stream, nil
 }
 
 func (p *Output) invalidateMaker(idx int) {

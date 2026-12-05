@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"maps"
 	"sync"
 	"time"
 
@@ -26,7 +27,7 @@ func NewManager(dir string) *Manager {
 
 // Run 启动时加载所有 .service 配置并启动
 func (m *Manager) Run() error {
-	cfgs, err := loadAllServiceFile(m.dir)
+	cfgs, err := serviceFiles.Load(m.dir)
 	if err != nil {
 		return err
 	}
@@ -49,12 +50,12 @@ func (m *Manager) CreateFileOnly(config Config) error {
 	if _, ok := m.services[config.Name]; ok {
 		return errors.New("name already exist")
 	}
-	return createServiceFile(m.dir, config)
+	return serviceFiles.Create(m.dir, config)
 }
 
 // ServiceExistFile 判断指定名称的 .service 文件是否已存在
 func (m *Manager) ServiceExistFile(name string) bool {
-	return isFileExist(serviceFile(m.dir, name))
+	return serviceFiles.Exists(m.dir, name)
 }
 
 // AddService 新增内置服务实例
@@ -77,7 +78,7 @@ func (m *Manager) AddService(config Config, createFile bool) error {
 	}
 
 	if createFile {
-		if err := createServiceFile(m.dir, config); err != nil {
+		if err := serviceFiles.Create(m.dir, config); err != nil {
 			_ = s.Close()
 			return err
 		}
@@ -89,7 +90,7 @@ func (m *Manager) AddService(config Config, createFile bool) error {
 
 // RemoveService 删除内置服务实例（删文件 + 移除运行实例）
 func (m *Manager) RemoveService(name string) error {
-	if err := deleteServiceFile(m.dir, name); err != nil {
+	if err := serviceFiles.Delete(m.dir, name); err != nil {
 		return err
 	}
 
@@ -128,11 +129,14 @@ func (m *Manager) ReplaceServiceByUUID(config Config) error {
 		}
 	}
 
+	return m.replaceServiceLocked(oldName, oldService, oldCfg, config)
+}
+
+func (m *Manager) replaceServiceLocked(oldName string, oldService Service, oldCfg, config Config) error {
 	newService, err := prepareManagedService(config)
 	if err != nil {
 		return err
 	}
-
 	if err := oldService.Close(); err != nil {
 		return err
 	}
@@ -140,7 +144,7 @@ func (m *Manager) ReplaceServiceByUUID(config Config) error {
 		return err
 	}
 
-	if err := replaceServiceFile(m.dir, oldCfg, config); err != nil {
+	if err := serviceFiles.Replace(m.dir, oldCfg, config); err != nil {
 		_ = newService.Close()
 		return err
 	}
@@ -167,26 +171,7 @@ func (m *Manager) SetServiceDisabled(name string, disabled bool) error {
 
 	newCfg := oldCfg
 	newCfg.Disabled = disabled
-
-	newService, err := prepareManagedService(newCfg)
-	if err != nil {
-		return err
-	}
-
-	if err := current.Close(); err != nil {
-		return err
-	}
-	if err := runPreparedService(newService); err != nil {
-		return err
-	}
-
-	if err := replaceServiceFile(m.dir, oldCfg, newCfg); err != nil {
-		_ = newService.Close()
-		return err
-	}
-
-	m.services[name] = newService
-	return nil
+	return m.replaceServiceLocked(name, current, oldCfg, newCfg)
 }
 
 // AllService 返回全部实例（按名称）
@@ -194,11 +179,7 @@ func (m *Manager) AllService() map[string]Service {
 	m.lock.RLock()
 	defer m.lock.RUnlock()
 
-	out := make(map[string]Service, len(m.services))
-	for k, v := range m.services {
-		out[k] = v
-	}
-	return out
+	return maps.Clone(m.services)
 }
 
 // GetService 按名称取实例

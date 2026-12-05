@@ -2,8 +2,6 @@ package tun
 
 import (
 	"errors"
-	"fmt"
-	"io"
 
 	"github.com/0990/gotun/core"
 	"github.com/0990/gotun/pkg/msg"
@@ -48,17 +46,11 @@ func NewFrps(cfg Config) (*Frps, error) {
 }
 
 func (s *Frps) Run() error {
-	s.SetStatus("input run...")
-	err := s.input.Run()
-	if err != nil {
-		s.SetStatus(fmt.Sprintf("input run:%s", err.Error()))
+	if err := s.runStage("input", s.input.Run); err != nil {
 		return err
 	}
 	s.input.SetOnNewStream(s.handleInputStream)
-	s.SetStatus("worker run...")
-	err = s.worker.Run()
-	if err != nil {
-		s.SetStatus(fmt.Sprintf("worker run:%s", err.Error()))
+	if err := s.runStage("worker", s.worker.Run); err != nil {
 		return err
 	}
 	s.worker.SetOnNewStream(s.HandlerWorkerStream)
@@ -101,12 +93,9 @@ func (s *Frps) handleWorkerStream(src core.IStream) error {
 	case *msg.NewWorkConn:
 		ctl, ok := s.ctlMgr.Get()
 		if !ok {
-			return fmt.Errorf("no controller")
+			return errors.New("no controller")
 		}
 		ctl.RegisterWorker(src)
-
-	default:
-
 	}
 	return nil
 }
@@ -121,72 +110,28 @@ func (s *Frps) Close() error {
 func (s *Frps) handleInputStream(src core.IStream) {
 	defer src.Close()
 
-	srcStream, role, err := s.cryptoHelper.WrapSrcWithRole(src)
-	if err != nil {
-		logrus.WithError(err).Error("wrap src")
-		return
-	}
-	if role == streamRoleProbe {
-		if frameStream, ok := srcStream.(*FrameStream); ok {
-			if err := frameStream.ServeControlLoop(); err != nil && !errors.Is(err, io.EOF) {
-				logrus.WithError(err).Debug("serve probe stream")
-			}
-			return
-		}
-		logrus.Error("probe role requires frame stream")
-		return
-	}
-	if role == streamRoleBandwidth {
-		if frameStream, ok := srcStream.(*FrameStream); ok {
-			if err := ServeBandwidthLoop(frameStream); err != nil {
-				logrus.WithError(err).Debug("serve bandwidth stream")
-			}
-			return
-		}
-		logrus.Error("bandwidth role requires frame stream")
-		return
-	}
-
-	ctl, ok := s.ctlMgr.Get()
-	if !ok {
-		logrus.Error("no controller")
-		return
-	}
-
-	dst, err := ctl.GetWorkConn()
-	if err != nil {
-		logrus.WithError(err).Error("openStream")
-		return
-	}
-	defer dst.Close()
-
-	//增加头标识，用于通知对端此连接开始工作了
-	err = s.sayStart(dst)
-	if err != nil {
-		logrus.WithError(err).Error("writeHead")
-		return
-	}
-
-	dstStream, err := s.cryptoHelper.WrapDst(dst)
-	if err != nil {
-		logrus.WithError(err).Error("wrap dst")
-		return
-	}
-
-	s.cryptoHelper.PipePrepared(dstStream, srcStream)
+	s.cryptoHelper.forward(src, s.openWorker)
 }
 
-func (s *Frps) sayStart(dst core.IStream) error {
+func (s *Frps) openWorker() (core.IStream, *CryptoHelper, error) {
+	ctl, ok := s.ctlMgr.Get()
+	if !ok {
+		return nil, nil, errors.New("no controller")
+	}
+	dst, err := ctl.GetWorkConn()
+	if err != nil {
+		return nil, nil, err
+	}
+	// 通知对端开始工作后，再按业务流协议发送握手。
 	rw, err := s.cryptoHelper.DstReaderWriter(dst)
-	if err != nil {
-		return err
+	if err == nil {
+		err = msg.WriteMsg(rw, &msg.StartWorkConn{})
 	}
-
-	err = msg.WriteMsg(rw, &msg.StartWorkConn{})
 	if err != nil {
-		return err
+		dst.Close()
+		return nil, nil, err
 	}
-	return nil
+	return dst, s.cryptoHelper, nil
 }
 
 func (s *Frps) QualitySummary() QualitySummary {
@@ -202,7 +147,7 @@ func (s *Frps) BandwidthSummary() BandwidthSummary {
 }
 
 func (s *Frps) BandwidthTest() (BandwidthSummary, error) {
-	return BandwidthSummary{Status: BandwidthStatusDisabled, LastError: "frps mode unsupported"}, nil
+	return s.BandwidthSummary(), nil
 }
 
 func (s *Frps) Probe() bool {

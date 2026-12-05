@@ -7,105 +7,56 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// prometheus 指标
+func byteCounter(name, help string) *prometheus.CounterVec {
+	return promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "gotun", Subsystem: "conn", Name: name, Help: help,
+	}, []string{"name", "io"})
+}
+
 var (
-	connBytesUplinkTotal = promauto.NewCounterVec(
-		prometheus.CounterOpts{
-			Namespace: "gotun",
-			Subsystem: "conn",
-			Name:      "bytes_uplink_total",
-			Help:      "Total bytes uplink from connections",
-		},
-		[]string{"name", "io"},
-	)
-
-	connBytesDownlinkTotal = promauto.NewCounterVec(
-		prometheus.CounterOpts{
-			Namespace: "gotun",
-			Subsystem: "conn",
-			Name:      "bytes_downlink_total",
-			Help:      "Total bytes downlink to connections",
-		},
-		[]string{"name", "io"},
-	)
-
-	//暂未分类的使用这个
-	connBytesCommonTotal = promauto.NewCounterVec(
-		prometheus.CounterOpts{
-			Namespace: "gotun",
-			Subsystem: "conn",
-			Name:      "bytes_common_total",
-			Help:      "Total bytes common to connections",
-		},
-		[]string{"name", "io"},
-	)
+	connBytesUplinkTotal   = byteCounter("bytes_uplink_total", "Total bytes uplink from connections")
+	connBytesDownlinkTotal = byteCounter("bytes_downlink_total", "Total bytes downlink to connections")
+	connBytesCommonTotal   = byteCounter("bytes_common_total", "Total bytes common to connections")
 )
 
-func NewUplinkCounter(name string, io string) *UplinkCounter {
-	return &UplinkCounter{
-		name: name,
-		io:   io,
-	}
+type trafficCounter struct {
+	name, io string
+	value    atomic.Int64
 }
 
-type UplinkCounter struct {
-	name  string
-	io    string
-	value int64
+func (p *trafficCounter) Value() int64 { return p.value.Load() }
+
+func (p *trafficCounter) add(metric *prometheus.CounterVec, v int64) int64 {
+	metric.WithLabelValues(p.name, p.io).Add(float64(v))
+	return p.value.Add(v)
 }
 
-func (p *UplinkCounter) Value() int64 {
-	return atomic.LoadInt64(&p.value)
+type UplinkCounter struct{ trafficCounter }
+
+func NewUplinkCounter(name, io string) *UplinkCounter {
+	return &UplinkCounter{trafficCounter{name: name, io: io}}
 }
 
-// Add adds a value to the current counter value, and returns the previous value.
 func (p *UplinkCounter) Add(v int64) int64 {
-	connBytesUplinkTotal.WithLabelValues(p.name, p.io).Add(float64(v))
-	return atomic.AddInt64(&p.value, v)
+	return p.add(connBytesUplinkTotal, v)
 }
 
-func NewDownlinkCounter(name string, io string) *DownlinkCounter {
-	return &DownlinkCounter{
-		name: name,
-		io:   io,
-	}
+type DownlinkCounter struct{ trafficCounter }
+
+func NewDownlinkCounter(name, io string) *DownlinkCounter {
+	return &DownlinkCounter{trafficCounter{name: name, io: io}}
 }
 
-type DownlinkCounter struct {
-	name  string
-	io    string
-	value int64
-}
-
-func (p *DownlinkCounter) Value() int64 {
-	return atomic.LoadInt64(&p.value)
-}
-
-// Add adds a value to the current counter value, and returns the previous value.
 func (p *DownlinkCounter) Add(v int64) int64 {
-	connBytesDownlinkTotal.WithLabelValues(p.name, p.io).Add(float64(v))
-	return atomic.AddInt64(&p.value, v)
+	return p.add(connBytesDownlinkTotal, v)
 }
 
-func NewCommonCounter(name string, io string) *CommonCounter {
-	return &CommonCounter{
-		name: name,
-		io:   io,
-	}
+type CommonCounter struct{ trafficCounter }
+
+func NewCommonCounter(name, io string) *CommonCounter {
+	return &CommonCounter{trafficCounter{name: name, io: io}}
 }
 
-type CommonCounter struct {
-	name  string
-	io    string
-	value int64
-}
-
-func (p *CommonCounter) Value() int64 {
-	return atomic.LoadInt64(&p.value)
-}
-
-// Add adds a value to the current counter value, and returns the previous value.
 func (p *CommonCounter) Add(v int64) int64 {
-	connBytesCommonTotal.WithLabelValues(p.name, p.io).Add(float64(v))
-	return atomic.AddInt64(&p.value, v)
+	return p.add(connBytesCommonTotal, v)
 }

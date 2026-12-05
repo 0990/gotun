@@ -78,34 +78,9 @@
                             </td>
                             <td>
                                 <div class="g-row-actions">
-                                    <button
-                                        class="g-switch"
-                                        role="switch"
-                                        :aria-checked="!row.disabled ? 'true' : 'false'"
-                                        :aria-label="row.name + ' 启用状态'"
-                                        :disabled="!!mutationPending[row.name]"
-                                        @click="invokeSetDisabled(row, row.disabled)"
-                                    ></button
-                                    ><button class="g-btn-link" @click="invokeEdit(row)">编辑</button
-                                    ><i-dropdown
-                                        trigger="click"
-                                        placement="bottom-end"
-                                        transfer
-                                        @on-click="invokeRowAction($event, row)"
-                                        ><button
-                                            class="g-more"
-                                            :aria-label="row.name + ' 更多操作'"
-                                            aria-haspopup="menu"
-                                        >
-                                            <g-icon name="more"></g-icon></button
-                                        ><i-dropdown-menu slot="list"
-                                            ><i-dropdown-item name="edit">编辑配置</i-dropdown-item
-                                            ><i-dropdown-item name="log">切换记录</i-dropdown-item
-                                            ><i-dropdown-item name="delete" divided
-                                                ><span class="g-danger">删除入口</span></i-dropdown-item
-                                            ></i-dropdown-menu
-                                        ></i-dropdown
-                                    >
+                                    <g-row-toggle :row="row" :pending="mutationPending[row.name]" @toggle="invokeSetDisabled"></g-row-toggle>
+                                    <button class="g-btn-link" @click="invokeEdit(row)">编辑</button>
+                                    <g-row-menu :row="row" unit="入口" @action="invokeRowAction"></g-row-menu>
                                 </div>
                             </td>
                         </tr>
@@ -121,14 +96,7 @@
                                     ><span class="g-dot"></span>{{ stateLabel(row) }}</span
                                 >
                             </div>
-                            <button
-                                class="g-switch"
-                                role="switch"
-                                :aria-checked="!row.disabled ? 'true' : 'false'"
-                                :aria-label="row.name + ' 启用状态'"
-                                :disabled="!!mutationPending[row.name]"
-                                @click="invokeSetDisabled(row, row.disabled)"
-                            ></button>
+                            <g-row-toggle :row="row" :pending="mutationPending[row.name]" @toggle="invokeSetDisabled"></g-row-toggle>
                         </div>
                         <div class="g-card-listen">
                             <span>监听</span><span class="g-endpoint">{{ row.listen }}</span>
@@ -153,26 +121,8 @@
                             <span class="g-subtext">{{ policyLabel(row) }}</span>
                             <div class="g-card-buttons">
                                 <button class="g-btn-link" @click="invokeSwitchLog(row)">记录</button
-                                ><button class="g-btn-link" @click="invokeEdit(row)">编辑</button
-                                ><i-dropdown
-                                    trigger="click"
-                                    placement="bottom-end"
-                                    transfer
-                                    @on-click="invokeRowAction($event, row)"
-                                    ><button
-                                        class="g-more"
-                                        :aria-label="row.name + ' 更多操作'"
-                                        aria-haspopup="menu"
-                                    >
-                                        <g-icon name="more"></g-icon></button
-                                    ><i-dropdown-menu slot="list"
-                                        ><i-dropdown-item name="edit">编辑配置</i-dropdown-item
-                                        ><i-dropdown-item name="log">切换记录</i-dropdown-item
-                                        ><i-dropdown-item name="delete" divided
-                                            ><span class="g-danger">删除入口</span></i-dropdown-item
-                                        ></i-dropdown-menu
-                                    ></i-dropdown
-                                >
+                                ><button class="g-btn-link" @click="invokeEdit(row)">编辑</button>
+                                <g-row-menu :row="row" unit="入口" @action="invokeRowAction"></g-row-menu>
                             </div>
                         </div>
                     </article>
@@ -219,39 +169,12 @@
                         入口模式监听裸 host:port，不带协议；透明转发到所选 member 的 input。
                     </div>
                 </i-form-item>
-                <i-form-item label="成员隧道（按优先级）">
-                    <i-select
-                        v-model="editModalData.members"
-                        multiple
-                        filterable
-                        placeholder="选择 tunnel，顺序即优先级；input 协议需一致"
-                    >
-                        <i-option v-for="t in memberOptions" :value="t" :key="t">{{ t }}</i-option>
-                    </i-select>
-                    <ol class="g-member-order">
-                        <li v-for="(name, index) in editModalData.members" :key="name">
-                            <span>{{ index + 1 }}. {{ name }}</span
-                            ><button
-                                type="button"
-                                :disabled="index === 0"
-                                @click="moveMember(index, -1)"
-                                :aria-label="name + ' 上移'"
-                            >
-                                ↑</button
-                            ><button
-                                type="button"
-                                :disabled="index === editModalData.members.length - 1"
-                                @click="moveMember(index, 1)"
-                                :aria-label="name + ' 下移'"
-                            >
-                                ↓
-                            </button>
-                        </li>
-                    </ol>
+                <g-member-picker v-model="editModalData.members" :options="memberOptions"
+                    placeholder="选择 tunnel，顺序即优先级；input 协议需一致">
                     <div class="g-form-note g-danger">
                         所有 member 的 input 协议必须一致（如全为 socks5x）。
                     </div>
-                </i-form-item>
+                </g-member-picker>
                 <i-form-item label="切换策略">
                     <i-select v-model="editModalData.policy" aria-label="切换策略">
                         <i-option value="quality">质量优先（完整链路）</i-option>
@@ -326,41 +249,13 @@
             </div>
         </i-modal>
 
-        <i-modal
-            v-model="switchLogModal"
-            :title="'切换记录 - ' + switchLogName"
-            :width="640"
-            footer-hide
-            class-name="g-dialog"
-        >
-            <div :style="{ textAlign: 'right', marginBottom: '8px' }">
-                <i-button size="small" @click="loadSwitchLog">刷新</i-button>
-            </div>
-            <div class="g-log-table">
-                <i-table :columns="switch_log_cols" :data="switchLogData" size="small">
-                    <template slot-scope="{ row }" slot="change_slot">
-                        <span>{{ row.from || "无" }}</span>
-                        <span class="g-form-note" :style="{ margin: '0 6px' }">→</span>
-                        <span class="g-log-target">{{ row.to || "无" }}</span>
-                    </template>
-                </i-table>
-            </div>
-            <div
-                v-if="switchLogData.length === 0"
-                class="g-form-note"
-                :style="{ textAlign: 'center', padding: '16px' }"
-            >
-                暂无切换记录
-            </div>
-            <div class="g-form-note" :style="{ marginTop: '8px' }">
-                仅保留最近 20 次切换；「无」表示当时无可用 member。
-            </div>
-        </i-modal>
+        <g-switch-log ref="switchLog" :endpoint="$options.endpoint" :show-reason="true" @error="showError"></g-switch-log>
     </div>
 </template>
 <script type="text/javascript">
 module.exports = {
-    mixins: [window.GotunUI.list, window.GotunUI.probeOverview],
+    endpoint: "/api/route_input",
+    mixins: [window.GotunUI.routeList, window.GotunUI.probeOverview],
     probeOverviewEndpoint: "/api/route_input/probe_overview",
     components: {
         "g-probe-history": httpVueLoader("/render?path=/shared/probe_history"),
@@ -368,37 +263,13 @@ module.exports = {
     },
     data: function () {
         return {
-            main_data: [],
             historyTarget: null,
             policyModal: false,
-            pageTotal: 0,
-            pageSize: 0,
-            tunnelOptions: [],
-            editModal: false,
             editModalData: { uuid: "", name: "", listen: "", members: [], disabled: false, policy: "quality", quality: {} },
             thresholdFields: [
                 { key: "failover_failures", label: "连续失败", ariaLabel: "连续失败次数", unit: "次", min: 1 },
                 { key: "recovery_successes", label: "备用连续正常", ariaLabel: "备用连续正常次数", unit: "次", min: 1 },
                 { key: "switch_cooldown_sec", label: "切换冷却", ariaLabel: "切换冷却秒", unit: "秒", min: 0 },
-            ],
-            editModalEnabled: true,
-            deleteModal: false,
-            deleteModalData: {},
-            switchLogModal: false,
-            switchLogName: "",
-            switchLogData: [],
-            switch_log_cols: [
-                { title: "时间（北京时间）", key: "time", width: 170 },
-                { title: "切换", slot: "change_slot" },
-                { title: "原因", key: "reason", minWidth: 150 },
-            ],
-            routePage: this.page ? this.page : "",
-            col_list: [
-                { title: "名称", key: "name" },
-                { title: "状态", key: "status" },
-                { title: "监听", key: "listen" },
-                { title: "member(优先级/健康)", slot: "members_slot" },
-                { title: "操作", slot: "operate_slot", width: 280 },
             ],
         };
     },
@@ -441,8 +312,7 @@ module.exports = {
         qualityText: function (row, name, detail) {
             const q = (row.member_quality || {})[name];
             if (!q) return "评估中";
-            const labels = { normal: "正常", slow: "慢", failed: "失败", common_failure: "共同失败", evaluating: "评估中" };
-            let text = labels[q.status] || "评估中";
+            let text = this.memberStatus(row, name);
             if (row.policy === "quality") {
                 text += " · 不良 " + q.bad_samples + "/" + q.samples;
                 if (detail) text += "（窗口 20 次）";
@@ -453,43 +323,6 @@ module.exports = {
             if (detail && q.connectivity) text += q.connectivity === "ok" ? " · 连通确认成功" : " · 连通确认失败";
             if (detail && q.last_error) text += " · " + q.last_error;
             return text;
-        },
-        invokeRowAction: function (action, row) {
-            if (action === "edit") this.invokeEdit(row);
-            if (action === "delete") this.invokeDelete(row);
-            if (action === "log") this.invokeSwitchLog(row);
-        },
-        moveMember: function (index, delta) {
-            const members = this.editModalData.members;
-            const target = index + delta;
-            if (target < 0 || target >= members.length) return;
-            const name = members.splice(index, 1)[0];
-            members.splice(target, 0, name);
-        },
-        healthColor: function (h) {
-            if (h === "up") return "green";
-            if (h === "degraded") return "orange";
-            if (h === "down") return "red";
-            return "default";
-        },
-        tableData: function () {
-            return this.loadList("/api/route_input/list", (row) =>
-                Object.assign(row, { disabled: !!row.disabled, member_health: row.member_health || {} }),
-            );
-        },
-        loadTunnels: function () {
-            this.axios
-                .post("/api/tunnel/list", {})
-                .then((response) => {
-                    if (response.data.code !== 200) {
-                        return;
-                    }
-                    this.tunnelOptions = (response.data.data.list || []).map((t) => t.name);
-                })
-                .catch(this.showError);
-        },
-        invokeChangePage: function (page) {
-            this.$router.push({ query: { page: page } });
         },
         invokeCreate: function () {
             this.editModalData = { uuid: "", name: "", listen: "", members: [], disabled: false, policy: "quality", quality: this.defaultQuality() };
@@ -520,61 +353,9 @@ module.exports = {
                 this.showError("切换冷却时间必须为非负整数秒");
                 return;
             }
-            var url = this.editModalData.uuid ? "/api/route_input/edit" : "/api/route_input/create";
-            var payload = {
-                uuid: this.editModalData.uuid,
-                name: this.editModalData.name,
-                listen: this.editModalData.listen,
-                members: this.editModalData.members,
-                disabled: !this.editModalEnabled,
-                policy: this.editModalData.policy,
-                quality: quality,
-            };
-            return this.saveConfiguration(url, payload);
+            const { listen, members, policy } = this.editModalData;
+            return this.saveForm({ listen, members, policy, quality });
         },
-        invokeSetDisabled: function (row, enabled) {
-            return this.setDisabled(row, enabled, "/api/route_input/set_disabled", true);
-        },
-        invokeDelete: function (row) {
-            this.deleteModalData = row;
-            this.deleteModal = true;
-        },
-        invokeConfirmDelete: function () {
-            this.axios
-                .post("/api/route_input/delete", { uuid: this.deleteModalData.uuid })
-                .then((response) => {
-                    if (response.data.code !== 200) {
-                        this.showError(response.data.msg);
-                        return;
-                    }
-                    this.$Message.success("已删除");
-                    this.deleteModal = false;
-                    this.tableData();
-                })
-                .catch(this.showError);
-        },
-        invokeSwitchLog: function (row) {
-            this.switchLogName = row.name;
-            this.switchLogData = [];
-            this.switchLogModal = true;
-            this.loadSwitchLog();
-        },
-        loadSwitchLog: function () {
-            this.axios
-                .post("/api/route_input/switch_log?name=" + encodeURIComponent(this.switchLogName), {})
-                .then((response) => {
-                    if (response.data.code !== 200) {
-                        this.showError(response.data.msg);
-                        return;
-                    }
-                    this.switchLogData = response.data.data || [];
-                })
-                .catch(this.showError);
-        },
-    },
-    created: function () {
-        this.tableData();
-        this.loadTunnels();
     },
 };
 </script>

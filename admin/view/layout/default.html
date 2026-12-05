@@ -61,36 +61,12 @@
         return;
     }
 
-    const modeOptions = [
-        { label: "default", value: "default" },
-        { label: "frpc", value: "frpc" },
-        { label: "frps", value: "frps" },
-    ];
-    const cryptModeOptions = [
-        { label: "none", value: "none" },
-        { label: "gcm", value: "gcm" },
-    ];
-    const inputProtoOptions = [
-        { label: "tcp", value: "tcp" },
-        { label: "tcp_mux", value: "tcp_mux" },
-        { label: "udp", value: "udp" },
-        { label: "quic", value: "quic" },
-        { label: "kcp", value: "kcp" },
-        { label: "kcp_mux", value: "kcp_mux" },
-        { label: "kcpx", value: "kcpx" },
-        { label: "kcpx_mux", value: "kcpx_mux" },
-        { label: "socks5x", value: "socks5x" },
-    ];
-    const outputProtoOptions = [
-        { label: "tcp", value: "tcp" },
-        { label: "tcp_mux", value: "tcp_mux" },
-        { label: "udp", value: "udp" },
-        { label: "quic", value: "quic" },
-        { label: "kcp", value: "kcp" },
-        { label: "kcp_mux", value: "kcp_mux" },
-        { label: "kcpx", value: "kcpx" },
-        { label: "kcpx_mux", value: "kcpx_mux" },
-    ];
+    const options = values => values.map(value => ({ label: value, value }));
+    const modeOptions = options(["default", "frpc", "frps"]);
+    const cryptModeOptions = options(["none", "gcm"]);
+    const protocols = ["tcp", "tcp_mux", "udp", "quic", "kcp", "kcp_mux", "kcpx", "kcpx_mux"];
+    const inputProtoOptions = options([...protocols, "socks5x"]);
+    const outputProtoOptions = options(protocols);
 
     function buildMuxFrameExtend() {
         return JSON.stringify({
@@ -160,106 +136,42 @@
         return "0.0.0.0:4000";
     }
 
-    function getInputDefaults(proto, kcpxProtoCfg, frameExtend) {
-        frameExtend = frameExtend || "";
-        proto = normalizeProto(proto);
-        switch (proto) {
-            case "tcp":
-                return { protoCfg: '{"head":""}', extend: "" };
-            case "tcp_mux":
-                return { protoCfg: '{"head":""}', extend: frameExtend };
-            case "udp":
-                return { protoCfg: '{"timeout":90}', extend: "" };
-            case "quic":
-                return { protoCfg: "", extend: frameExtend };
-            case "kcp":
-                return {
-                    protoCfg:
-                        '{"write_delay":true,"mtu":990,"sndwnd":1024,"rcvwnd":1024,"datashard":0,"parityshard":0,"dscp":46,"acknodelay":false,"nodelay":1,"interval":30,"resend":2,"nc":0,"sockbuf":16777217,"streambuf":4194304}',
-                    extend: "",
-                };
-            case "kcp_mux":
-                return {
-                    protoCfg:
-                        '{"write_delay":true,"mtu":990,"sndwnd":1024,"rcvwnd":1024,"datashard":0,"parityshard":0,"dscp":46,"acknodelay":false,"nodelay":1,"interval":30,"resend":2,"nc":0,"sockbuf":16777217,"streambuf":4194304}',
-                    extend: frameExtend,
-                };
-            case "kcpx":
-                return { protoCfg: kcpxProtoCfg, extend: "" };
-            case "kcpx_mux":
-                return { protoCfg: kcpxProtoCfg, extend: frameExtend };
-            case "socks5x":
-                return {
-                    protoCfg:
-                        '{"username":"","password":"","tcp_timeout":500,"udp_advertised_ip":"","udp_advertised_port":0}',
-                    extend: "",
-                };
-            default:
-                return { protoCfg: "", extend: "" };
-        }
+    function kcpDefaults(sndwnd) {
+        return {
+            write_delay: true, mtu: 990, sndwnd, rcvwnd: 1024, datashard: 0, parityshard: 0,
+            dscp: 46, acknodelay: false, nodelay: 1, interval: 30, resend: 2, nc: 0,
+            sockbuf: 16777217, streambuf: 4194304,
+        };
     }
 
-    function getOutputDefaults(proto, kcpxProtoCfg, muxFrameExtend) {
-        proto = normalizeProto(proto);
-        switch (proto) {
-            case "tcp":
-                return { protoCfg: '{"head":""}', extend: "" };
-            case "tcp_mux":
-                return { protoCfg: '{"head":""}', extend: muxFrameExtend };
-            case "udp":
-                return { protoCfg: '{"timeout":90}', extend: "" };
-            case "quic":
-                return { protoCfg: "", extend: muxFrameExtend };
-            case "kcp":
-                return {
-                    protoCfg:
-                        '{"write_delay":true,"mtu":990,"sndwnd":2048,"rcvwnd":1024,"datashard":0,"parityshard":0,"dscp":46,"acknodelay":false,"nodelay":1,"interval":30,"resend":2,"nc":0,"sockbuf":16777217,"streambuf":4194304}',
-                    extend: "",
-                };
-            case "kcp_mux":
-                return {
-                    protoCfg:
-                        '{"write_delay":true,"mtu":990,"sndwnd":2048,"rcvwnd":1024,"datashard":0,"parityshard":0,"dscp":46,"acknodelay":false,"nodelay":1,"interval":30,"resend":2,"nc":0,"sockbuf":16777217,"streambuf":4194304}',
-                    extend: muxFrameExtend,
-                };
-            case "kcpx":
-                return { protoCfg: kcpxProtoCfg, extend: "" };
-            case "kcpx_mux":
-                return { protoCfg: kcpxProtoCfg, extend: muxFrameExtend };
-            default:
-                return { protoCfg: "", extend: "" };
-        }
-    }
+    const kcpxDefaults = JSON.stringify({
+        ...kcpDefaults(1024), handshake_timeout_ms: 10000, handshake_retry_interval_ms: 500,
+        handshake_max_retries: 20, heartbeat_interval_ms: 10000, heartbeat_timeout_ms: 30000,
+        reconnect_retry_interval_ms: 500, reconnect_max_retries: 20, enable_auto_reconnect: true,
+    });
 
     function getSideDefaults(side, proto, mode, kcpxProtoCfg, muxFrameExtend) {
-        side = side === "out" ? "out" : "in";
+        proto = normalizeProto(proto);
         mode = normalizeMode(mode);
-        if (side === "in" && mode === "frpc") {
-            return getOutputDefaults(proto, kcpxProtoCfg, muxFrameExtend);
-        }
-        if (side === "out" && mode === "frps") {
-            return getInputDefaults(proto, kcpxProtoCfg, buildFrameOnlyExtend());
-        }
-        if (side === "in") {
-            return getInputDefaults(proto, kcpxProtoCfg, buildFrameOnlyExtend());
-        }
-        return getOutputDefaults(proto, kcpxProtoCfg, muxFrameExtend);
+        // frpc 的入口和 frps 的出口分别使用拨出侧和接收侧的配置。
+        const dial = side === "out" ? mode !== "frps" : mode === "frpc";
+        const mux = ["tcp_mux", "kcp_mux", "kcpx_mux", "quic"].includes(proto);
+        const extend = mux ? (dial ? muxFrameExtend : buildFrameOnlyExtend()) : "";
+        const configs = {
+            tcp: '{"head":""}',
+            udp: '{"timeout":90}',
+            kcp: JSON.stringify(kcpDefaults(dial ? 2048 : 1024)),
+            kcpx: kcpxProtoCfg,
+            socks5x: dial ? "" : '{"username":"","password":"","tcp_timeout":500,"udp_advertised_ip":"","udp_advertised_port":0}',
+        };
+        const key = mux ? proto.replace(/_mux$/, "") : proto;
+        return { protoCfg: Object.prototype.hasOwnProperty.call(configs, key) ? configs[key] : "", extend };
     }
 
     global.TunnelFormHelper = {
-        modeOptions: modeOptions,
-        cryptModeOptions: cryptModeOptions,
-        inputProtoOptions: inputProtoOptions,
-        outputProtoOptions: outputProtoOptions,
-        buildMuxFrameExtend: buildMuxFrameExtend,
-        buildFrameOnlyExtend: buildFrameOnlyExtend,
-        normalizeProto: normalizeProto,
-        normalizeMode: normalizeMode,
-        normalizeCryptMode: normalizeCryptMode,
-        splitEndpoint: splitEndpoint,
-        buildEndpoint: buildEndpoint,
-        getDefaultInAddr: getDefaultInAddr,
-        getSideDefaults: getSideDefaults,
+        modeOptions, cryptModeOptions, inputProtoOptions, outputProtoOptions, kcpxDefaults,
+        buildMuxFrameExtend, buildFrameOnlyExtend, normalizeProto, normalizeMode, normalizeCryptMode,
+        splitEndpoint, buildEndpoint, getDefaultInAddr, getSideDefaults,
     };
 })(window);
 

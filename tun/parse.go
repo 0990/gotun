@@ -6,22 +6,17 @@ import (
 	"strings"
 )
 
-// 解析 0.0.0.0:80/tcp
+// 解析 tcp@0.0.0.0:80，拒绝多余的分隔符。
 func parseProtocol(s string) (protocol, string, error) {
-	ss := strings.Split(s, "@")
-	if len(ss) != 2 {
+	name, addr, ok := strings.Cut(s, "@")
+	if !ok || strings.Contains(addr, "@") {
 		return 0, "", errors.New("invalid listen protocol")
 	}
-
-	protocol := ss[0]
-	proto, err := toProtocol(protocol)
+	proto, err := toProtocol(name)
 	if err != nil {
 		return 0, "", err
 	}
-
-	addr := ss[1]
-
-	return proto, addr, err
+	return proto, addr, nil
 }
 
 func parseExtend(s string) (Extend, error) {

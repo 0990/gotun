@@ -2,8 +2,8 @@ package tun
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"net"
-	"strconv"
 	"testing"
 	"time"
 
@@ -93,14 +93,15 @@ func startSocks5X(t *testing.T) (*socks5x.Server, int) {
 	t.Helper()
 	var lastErr error
 	for i := 0; i < 10; i++ {
-		// 服务同时监听 TCP 和 UDP；仅选择空闲 TCP 端口可能命中 Windows 的 UDP 保留段。
-		udp, err := net.ListenPacket("udp", ":0")
+		// Windows 分配的连续 UDP 端口可能整段落在 TCP 保留区，随机取样并同时验证两种协议。
+		port := 49152 + rand.IntN(16384)
+		addr := fmt.Sprintf(":%d", port)
+		udp, err := net.ListenPacket("udp", addr)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		port := udp.LocalAddr().(*net.UDPAddr).Port
-		tcp, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+		tcp, err := net.Listen("tcp", addr)
 		if err != nil {
 			_ = udp.Close()
 			lastErr = err
@@ -121,18 +122,4 @@ func startSocks5X(t *testing.T) (*socks5x.Server, int) {
 	}
 	t.Fatalf("start socks5x server: %v", lastErr)
 	return nil, 0
-}
-
-// reserveTCPPort 分配一个空闲 TCP 端口号（先监听再释放，存在微小竞争窗口）
-func reserveTCPPort(t *testing.T) int {
-	t.Helper()
-	_, portStr, err := net.SplitHostPort(reserveTCPAddr(t))
-	if err != nil {
-		t.Fatalf("split addr: %v", err)
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		t.Fatalf("parse port: %v", err)
-	}
-	return port
 }

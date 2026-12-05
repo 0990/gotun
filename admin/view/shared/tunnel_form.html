@@ -1,0 +1,190 @@
+<template>
+    <div>
+        <div class="g-page-heading g-form-heading">
+            <div>
+                <div class="g-eyebrow">TUNNELS / FORM</div>
+                <h1>{{ creating ? "新建" : "编辑" }}隧道</h1>
+                <p>设置监听入口与转发目标，按需配置高级参数。</p>
+            </div>
+            <button class="g-btn" @click="goBack">返回列表</button>
+        </div>
+        <div v-if="formError" class="g-route-hint">{{ formError }}</div>
+        <form v-else class="g-panel g-form-panel" @submit.prevent="goSave">
+            <div class="g-form-grid">
+                <label class="g-field"><span>隧道名称</span>
+                    <i-input v-model="form.name" placeholder="例如 sg_tcpmux"></i-input>
+                </label>
+                <label class="g-field"><span>运行模式</span>
+                    <i-select v-model="form.mode" @on-change="handleModeChange">
+                        <i-option v-for="item in helper.modeOptions" :key="item.value" :value="item.value">{{ item.label }}</i-option>
+                    </i-select>
+                </label>
+            </div>
+            <label class="g-field"><span>启用状态</span>
+                <div class="g-inline-check">
+                    <i-switch :value="!form.disabled" @on-change="form.disabled = !$event"></i-switch>
+                    <small>保存后启用此连接</small>
+                </div>
+            </label>
+            <template v-for="side in sides">
+                <div class="g-form-section" :key="side.id + '-title'">{{ side.title }}</div>
+                <div class="g-form-grid" :key="side.id">
+                    <label class="g-field"><span>协议</span>
+                        <i-select v-model="form[side.id + '_proto']" @on-change="changeProtocol(side.id)">
+                            <i-option v-for="item in side.options" :key="item.value" :value="item.value">{{ item.label }}</i-option>
+                        </i-select>
+                    </label>
+                    <label class="g-field"><span>{{ side.address }}</span>
+                        <i-input v-model="form[side.id + '_addr']" placeholder="host:port"></i-input>
+                    </label>
+                </div>
+            </template>
+            <details class="g-advanced">
+                <summary>高级设置 · 协议参数与加密</summary>
+                <div class="g-form-grid" v-for="side in sides" :key="side.id">
+                    <label class="g-field g-form-full"><span>{{ side.label }}协议配置</span>
+                        <i-input v-model="form[side.id + '_proto_cfg']" type="textarea"
+                            :autosize="{ minRows: 3, maxRows: 8 }" placeholder="JSON 配置"></i-input>
+                    </label>
+                    <label class="g-field"><span>{{ side.modeLabel }}</span>
+                        <i-select v-model="form[side.crypt + '_mode']">
+                            <i-option v-for="item in helper.cryptModeOptions" :key="item.value" :value="item.value">{{ item.label }}</i-option>
+                        </i-select>
+                    </label>
+                    <label class="g-field"><span>{{ side.label }}密钥</span>
+                        <i-input v-model="form[side.crypt + '_key']" placeholder="" type="password"></i-input>
+                    </label>
+                    <label class="g-field g-form-full"><span>{{ side.label }}扩展配置</span>
+                        <i-input v-model="form[side.id + '_extend']" type="textarea"
+                            :autosize="{ minRows: 2, maxRows: 8 }" placeholder="JSON 配置"></i-input>
+                    </label>
+                </div>
+            </details>
+            <div class="g-form-footer">
+                <button type="button" class="g-btn" @click="goBack">取消</button
+                ><button type="submit" class="g-btn primary" :disabled="saving">
+                    {{ saving ? "保存中…" : "保存配置" }}
+                </button>
+            </div>
+        </form>
+    </div>
+</template>
+<script type="text/javascript">
+const helper = window.TunnelFormHelper;
+
+function toForm(source) {
+    const input = helper.splitEndpoint(source.input, "tcp");
+    const output = helper.splitEndpoint(source.output, "tcp");
+    return {
+        uuid: String(source.uuid || ""),
+        name: String(source.name || ""),
+        disabled: !!source.disabled,
+        mode: helper.normalizeMode(source.mode),
+        in_proto: input.proto || "tcp",
+        in_addr: input.addr || "",
+        in_proto_cfg: String(source.in_proto_cfg || ""),
+        in_decrypt_mode: helper.normalizeCryptMode(source.in_decrypt_mode),
+        in_decrypt_key: String(source.in_decrypt_key || ""),
+        in_extend: String(source.in_extend || ""),
+        out_proto: output.proto || "tcp",
+        out_addr: output.addr || "",
+        out_proto_cfg: String(source.out_proto_cfg || ""),
+        out_crypt_mode: helper.normalizeCryptMode(source.out_crypt_mode),
+        out_crypt_key: String(source.out_crypt_key || ""),
+        out_extend: String(source.out_extend || ""),
+    };
+}
+
+module.exports = {
+    mixins: [window.GotunUI.base],
+    props: { creating: Boolean, data: Object },
+    data() {
+        return {
+            helper,
+            sides: [
+                { id: "in", label: "入口", title: "监听入口", address: "监听地址", options: helper.inputProtoOptions, crypt: "in_decrypt", modeLabel: "入口解密模式" },
+                { id: "out", label: "出口", title: "转发出口", address: "目标地址", options: helper.outputProtoOptions, crypt: "out_crypt", modeLabel: "出口加密模式" },
+            ],
+            saving: false,
+            formError: "",
+            form: toForm(this.creating ? {
+                name: "tcp客户端", input: "tcp@0.0.0.0:4000", output: "tcp_mux@127.0.0.1:9999", out_crypt_key: "goodweather",
+            } : {}),
+        };
+    },
+    methods: {
+        handleModeChange() {
+            this.syncDefaults("in");
+            this.syncDefaults("out");
+        },
+        changeProtocol(side) {
+            if (side === "in") this.form.in_addr = helper.getDefaultInAddr(this.form.in_proto);
+            this.syncDefaults(side);
+        },
+        syncDefaults(side) {
+            const defaults = helper.getSideDefaults(side, this.form[side + "_proto"], this.form.mode,
+                helper.kcpxDefaults, helper.buildMuxFrameExtend());
+            this.form[side + "_proto_cfg"] = defaults.protoCfg;
+            this.form[side + "_extend"] = defaults.extend;
+        },
+        buildPayload() {
+            const { in_proto, in_addr, out_proto, out_addr, ...payload } = this.form;
+            if (this.creating) delete payload.uuid;
+            payload.input = helper.buildEndpoint(in_proto, in_addr);
+            payload.output = helper.buildEndpoint(out_proto, out_addr);
+            return payload;
+        },
+        goBack: function () {
+            this.$router.push("/tunnel/list");
+        },
+        goSave: function () {
+            if (this.saving) return;
+            if (!this.form.name.trim() || !this.form.in_addr.trim() || !this.form.out_addr.trim()) {
+                this.showError("请填写名称、监听地址和目标地址");
+                return;
+            }
+            const payload = this.buildPayload();
+            this.saving = true;
+            this.axios
+                .post(this.creating ? "/api/tunnel/create" : "/api/tunnel/edit", payload)
+                .then((response) => {
+                    if (response.data.code !== 200) throw new Error(response.data.msg || "保存失败");
+                    this.$Message.success("已保存");
+                    this.$router.push("/tunnel/list");
+                })
+                .catch(this.showError)
+                .finally(() => {
+                    this.saving = false;
+                });
+        },
+    },
+    created: function () {
+        if (this.creating) {
+            this.handleModeChange();
+            return;
+        }
+        if (this.data && typeof this.data === "object") {
+            this.form = toForm(this.data);
+            return;
+        }
+        const name = this.$route.query.name;
+        if (!name) {
+            this.formError = "缺少隧道名称，请返回列表重新选择。";
+            return;
+        }
+        this.formError = "正在加载配置…";
+        this.axios
+            .post("/api/tunnel/list", {})
+            .then((response) => {
+                if (response.data.code !== 200) throw new Error(response.data.msg || "加载失败");
+                const row = (response.data.data.list || []).find((row) => row.name === name);
+                if (!row) throw new Error("隧道不存在，请返回列表刷新。");
+                this.form = toForm(row);
+                this.formError = "";
+            })
+            .catch((error) => {
+                this.formError = error.message || "配置加载失败，请返回列表重试。";
+            });
+    },
+};
+</script>

@@ -6,41 +6,21 @@ import (
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
-	"encoding/pem"
-	"github.com/0990/gotun/core"
-	"github.com/quic-go/quic-go"
-	"github.com/sirupsen/logrus"
 	"math/big"
-	"net"
-	"sync/atomic"
-	"time"
+
+	"github.com/quic-go/quic-go"
 )
 
 type inputQUIC struct {
-	inputBase
-
-	addr     string
-	cfg      QUICConfig
-	listener *quic.Listener
-
-	close int32
+	listenerInput
+	addr string
 }
 
-func NewInputQUIC(addr string, extra string) (*inputQUIC, error) {
-	var cfg QUICConfig
-
-	if extra != "" {
-		err := json.Unmarshal([]byte(extra), &cfg)
-		if err != nil {
-			return nil, err
-		}
+func NewInputQUIC(addr, extra string) (*inputQUIC, error) {
+	if _, err := parseProtoConfig(extra, QUICConfig{}); err != nil {
+		return nil, err
 	}
-
-	return &inputQUIC{
-		addr: addr,
-		cfg:  cfg,
-	}, nil
+	return &inputQUIC{addr: addr}, nil
 }
 
 func (p *inputQUIC) Run() error {
@@ -49,62 +29,20 @@ func (p *inputQUIC) Run() error {
 		return err
 	}
 	p.listener = lis
-	go p.serve()
+	accept := func() (*quic.Conn, error) { return lis.Accept(context.Background()) }
+	go acceptLoop(&p.listenerInput, accept, func(session *quic.Conn) { go p.handleSession(session) })
 	return nil
-}
-
-func (p *inputQUIC) serve() {
-	var tempDelay time.Duration
-	for {
-		sess, err := p.listener.Accept(context.Background())
-		if err != nil {
-			logrus.WithError(err).Error("quicServer Accept")
-			if ne, ok := err.(*net.OpError); ok && ne.Temporary() {
-				if tempDelay == 0 {
-					tempDelay = 5 * time.Millisecond
-				} else {
-					tempDelay *= 2
-				}
-				if max := 1 * time.Second; tempDelay > max {
-					tempDelay = max
-				}
-				logrus.Errorf("http: Accept error: %v; retrying in %v", err, tempDelay)
-				time.Sleep(tempDelay)
-				continue
-			}
-			return
-		}
-		go p.handleSession(sess)
-	}
 }
 
 func (p *inputQUIC) handleSession(session *quic.Conn) {
 	defer session.CloseWithError(1, "quic server close session")
-
 	for {
 		stream, err := session.AcceptStream(context.Background())
-		if err != nil {
+		if err != nil || p.closed.Load() {
 			return
 		}
-
-		if atomic.LoadInt32(&p.close) == 1 {
-			return
-		}
-
-		s := &QUICStream{
-			Stream:     stream,
-			localAddr:  session.LocalAddr(),
-			remoteAddr: session.RemoteAddr(),
-		}
-		go func(p1 core.IStream) {
-			p.inputBase.OnNewStream(p1)
-		}(s)
+		go p.OnNewStream(&QUICStream{Stream: stream, localAddr: session.LocalAddr(), remoteAddr: session.RemoteAddr()})
 	}
-}
-
-func (p *inputQUIC) Close() error {
-	atomic.StoreInt32(&p.close, 1)
-	return p.listener.Close()
 }
 
 func generateTLSConfig() *tls.Config {
@@ -117,19 +55,7 @@ func generateTLSConfig() *tls.Config {
 	if err != nil {
 		panic(err)
 	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: x509.MarshalPKCS1PrivateKey(key),
-	})
-	certPEM := pem.EncodeToMemory(&pem.Block{
-		Type:    "CERTIFICATE",
-		Headers: nil,
-		Bytes:   certDER,
-	})
-	tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
-		panic(err)
-	}
+	tlsCert := tls.Certificate{Certificate: [][]byte{certDER}, PrivateKey: key}
 	return &tls.Config{
 		Certificates: []tls.Certificate{tlsCert},
 		NextProtos:   []string{"quic-stunnel"},

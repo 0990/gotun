@@ -2,7 +2,6 @@ package tun
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"sync"
 
@@ -11,16 +10,20 @@ import (
 )
 
 type Server struct {
+	input input
+	StatusX
+	outputService
+}
+
+// 普通隧道与 frpc 共用出口、质量探测与带宽测试的生命周期。
+type outputService struct {
 	cfg          Config
-	input        input
 	output       output
 	cryptoHelper *CryptoHelper
 	probeRunner  *FrameProbeRunner
 	probeChannel *ProbeChannel
 	bandwidth    *BandwidthTracker
 	bandwidthMu  sync.Mutex
-
-	StatusX
 }
 
 func NewServer(cfg Config) (*Server, error) {
@@ -39,40 +42,47 @@ func NewServer(cfg Config) (*Server, error) {
 		return nil, err
 	}
 
-	s := &Server{
-		cfg:          cfg,
-		input:        input,
-		output:       output,
-		cryptoHelper: c,
-		bandwidth:    NewBandwidthTracker(output.FrameHeaderEnabled()),
-	}
+	s := &Server{input: input, outputService: newOutputService(cfg, output, c)}
 	s.SetStatus("init")
 	return s, nil
 }
 
+func newOutputService(cfg Config, out output, c *CryptoHelper) outputService {
+	return outputService{
+		cfg: cfg, output: out, cryptoHelper: c,
+		bandwidth: NewBandwidthTracker(out.FrameHeaderEnabled()),
+	}
+}
+
 func (s *Server) Run() error {
-	s.SetStatus("output run...")
-	err := s.output.Run()
-	if err != nil {
-		s.SetStatus(fmt.Sprintf("output run:%s", err.Error()))
+	if err := s.runForwarder(s.input, s.output, s.handleInputStream); err != nil {
 		return err
 	}
-
-	s.SetStatus("input run...")
-	s.input.SetOnNewStream(s.handleInputStream)
-	err = s.input.Run()
-	if err != nil {
-		s.SetStatus(fmt.Sprintf("input run:%s", err.Error()))
-		return err
-	}
-
-	s.SetStatus("running")
 	s.startProbe()
+	return nil
+}
+
+func (s *StatusX) runForwarder(in input, out output, handle func(core.IStream)) error {
+	if err := s.runStage("output", out.Run); err != nil {
+		return err
+	}
+	if err := s.runStage("input", func() error {
+		in.SetOnNewStream(handle)
+		return in.Run()
+	}); err != nil {
+		return err
+	}
+	s.SetStatus("running")
 	return nil
 }
 
 func (s *Server) Close() error {
 	s.input.Close()
+	s.closeOutput()
+	return nil
+}
+
+func (s *outputService) closeOutput() {
 	if s.probeRunner != nil {
 		s.probeRunner.Close()
 	}
@@ -80,73 +90,76 @@ func (s *Server) Close() error {
 		s.probeChannel.Close()
 	}
 	s.output.Close()
-	return nil
 }
 
-func (s *Server) Cfg() Config {
+func (s *outputService) Cfg() Config {
 	return s.cfg
 }
 
-func (s *Server) handleInputStream(src core.IStream) {
+func (s *outputService) handleInputStream(src core.IStream) {
 	defer src.Close()
+	s.cryptoHelper.forward(src, s.openStream)
+}
 
-	srcStream, role, err := s.cryptoHelper.WrapSrcWithRole(src)
-	if err != nil {
-		logrus.WithError(err).Error("wrap src")
-		return
-	}
-	if role == streamRoleProbe {
-		if frameStream, ok := srcStream.(*FrameStream); ok {
-			if err := frameStream.ServeControlLoop(); err != nil && !errors.Is(err, io.EOF) {
-				logrus.WithError(err).Debug("serve probe stream")
-			}
-			return
-		}
-		logrus.Error("probe role requires frame stream")
-		return
-	}
-	if role == streamRoleBandwidth {
-		if frameStream, ok := srcStream.(*FrameStream); ok {
-			if err := ServeBandwidthLoop(frameStream); err != nil {
-				logrus.WithError(err).Debug("serve bandwidth stream")
-			}
-			return
-		}
-		logrus.Error("bandwidth role requires frame stream")
-		return
-	}
-
+func (s *outputService) openStream() (core.IStream, *CryptoHelper, error) {
 	dst, err := s.output.GetStream()
+	return dst, s.cryptoHelper, err
+}
+
+// 控制流在本端终止，只有业务流需要拨号。路由顺延时，出口和加密配置必须来自同一成员。
+func (c *CryptoHelper) forward(src core.IStream, open func() (core.IStream, *CryptoHelper, error)) {
+	srcStream, role, err := c.WrapSrcWithRole(src)
 	if err != nil {
-		logrus.WithError(err).Error("openStream")
+		logrus.WithError(err).Error("封装入口流失败")
+		return
+	}
+	if role != streamRoleBusiness {
+		frame, ok := srcStream.(*FrameStream)
+		if !ok {
+			logrus.Error("控制流需要帧头")
+			return
+		}
+		if role == streamRoleProbe {
+			if err := frame.ServeControlLoop(); err != nil && !errors.Is(err, io.EOF) {
+				logrus.WithError(err).Debug("处理探测流失败")
+			}
+		} else if err := ServeBandwidthLoop(frame); err != nil {
+			logrus.WithError(err).Debug("处理测速流失败")
+		}
+		return
+	}
+	dst, helper, err := open()
+	if err != nil {
+		logrus.WithError(err).Error("打开出口流失败")
 		return
 	}
 	defer dst.Close()
-
-	dstStream, err := s.cryptoHelper.WrapDst(dst)
+	if helper == nil {
+		helper = c
+	}
+	dstStream, err := helper.WrapDst(dst)
 	if err != nil {
-		logrus.WithError(err).Error("wrap dst")
+		logrus.WithError(err).Error("封装出口流失败")
 		return
 	}
-
-	s.cryptoHelper.PipePrepared(dstStream, srcStream)
+	c.PipePrepared(dstStream, srcStream)
 }
 
-func (s *Server) QualitySummary() QualitySummary {
+func (s *outputService) QualitySummary() QualitySummary {
 	return s.output.QualitySummary()
 }
 
-func (s *Server) QualityDetails() map[string]QualitySnapshot {
+func (s *outputService) QualityDetails() map[string]QualitySnapshot {
 	return map[string]QualitySnapshot{
 		"output": s.output.QualitySnapshot(),
 	}
 }
 
-func (s *Server) BandwidthSummary() BandwidthSummary {
+func (s *outputService) BandwidthSummary() BandwidthSummary {
 	return s.bandwidth.Summary()
 }
 
-func (s *Server) BandwidthTest() (BandwidthSummary, error) {
+func (s *outputService) BandwidthTest() (BandwidthSummary, error) {
 	s.bandwidthMu.Lock()
 	defer s.bandwidthMu.Unlock()
 
@@ -162,7 +175,7 @@ func (s *Server) BandwidthTest() (BandwidthSummary, error) {
 	return summary, nil
 }
 
-func (s *Server) startProbe() {
+func (s *outputService) startProbe() {
 	if !s.output.FrameHeaderEnabled() {
 		return
 	}
@@ -172,7 +185,7 @@ func (s *Server) startProbe() {
 	s.probeRunner.Run()
 }
 
-func (s *Server) Probe() bool {
+func (s *outputService) Probe() bool {
 	if s.probeRunner == nil {
 		return false
 	}

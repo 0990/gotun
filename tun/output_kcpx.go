@@ -39,6 +39,8 @@ func dialKCPXConn(ctx context.Context, addr string, cfg KCPXConfig) (*kcpx.Conn,
 	}
 
 	applyKCPXSessionConfig(conn.Session(), cfg)
-	applyKCPXDialSocketConfig(conn.Session(), cfg)
+	if session := conn.Session(); session != nil {
+		configureKCPSocket(session, cfg.DSCP, cfg.SockBuf)
+	}
 	return conn, nil
 }

@@ -2,8 +2,6 @@ package tun
 
 import (
 	"context"
-	"encoding/json"
-	"log"
 
 	"github.com/0990/gotun/core"
 	"github.com/0990/gotun/pkg/stats"
@@ -19,16 +17,10 @@ func (c *KCPSession) ID() string {
 }
 
 func dialKCP(addr string, config string, readCounter, writeCounter stats.Counter) (core.IStream, error) {
-	var cfg KCPConfig
-	if config != "" {
-		err := json.Unmarshal([]byte(config), &cfg)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		cfg = defaultKCPConfig
+	cfg, err := parseProtoConfig(config, defaultKCPConfig)
+	if err != nil {
+		return nil, err
 	}
-
 	session, err := dialKCPConn(context.Background(), addr, cfg)
 	if err != nil {
 		return nil, err
@@ -41,22 +33,7 @@ func dialKCPConn(ctx context.Context, addr string, config KCPConfig) (*kcp.UDPSe
 	if err != nil {
 		return nil, err
 	}
-	kcpConn.SetStreamMode(true)
-	kcpConn.SetWriteDelay(config.WriteDelay)
-	kcpConn.SetMtu(config.MTU)
-	kcpConn.SetACKNoDelay(config.AckNodelay)
-	kcpConn.SetNoDelay(config.NoDelay, config.Interval, config.Resend, config.NoCongestion)
-	kcpConn.SetWindowSize(config.SndWnd, config.RcvWnd)
-
-	if err := kcpConn.SetDSCP(config.DSCP); err != nil {
-		log.Println("SetDSCP:", err)
-	}
-	if err := kcpConn.SetReadBuffer(config.SockBuf); err != nil {
-		log.Println("SetReadBuffer:", err)
-	}
-	if err := kcpConn.SetWriteBuffer(config.SockBuf); err != nil {
-		log.Println("SetWriteBuffer:", err)
-	}
-
+	config.configure(kcpConn)
+	configureKCPSocket(kcpConn, config.DSCP, config.SockBuf)
 	return kcpConn, nil
 }

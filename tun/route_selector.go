@@ -21,21 +21,7 @@ func newRouteSelector(mgr *Manager, members []string) *routeSelector {
 // memberAlive 判断 member 是否可参与选址：存在、未禁用、未宕机
 // 健康为 unknown（未开帧头探测，QualityStatusDisabled）的 member 仍可被选中
 func memberAlive(s Service) bool {
-	if s == nil {
-		return false
-	}
-	if s.Cfg().Disabled {
-		return false
-	}
-	// 生命周期状态非 running（如 output run:<err>）视为不可用
-	if s.Status() != "running" {
-		return false
-	}
-	// 健康被判定为 down 的跳过；up/degraded/disabled(unknown) 均可选
-	if s.QualitySummary().Status == QualityStatusDown {
-		return false
-	}
-	return true
+	return memberRunning(s) && s.QualitySummary().Status != QualityStatusDown
 }
 
 // candidates 返回按优先级排序、当前可用的 member（惰性解析，member 重启/编辑后仍可命中）

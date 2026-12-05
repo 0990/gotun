@@ -97,6 +97,12 @@ func applyKCPXSessionConfig(session *kcp.UDPSession, cfg KCPXConfig) {
 	if session == nil {
 		return
 	}
+	KCPConfig{WriteDelay: cfg.WriteDelay, MTU: cfg.MTU, AckNodelay: cfg.AckNodelay,
+		NoDelay: cfg.NoDelay, Interval: cfg.Interval, Resend: cfg.Resend, NoCongestion: cfg.NoCongestion,
+		SndWnd: cfg.SndWnd, RcvWnd: cfg.RcvWnd}.configure(session)
+}
+
+func (cfg KCPConfig) configure(session *kcp.UDPSession) {
 	session.SetStreamMode(true)
 	session.SetWriteDelay(cfg.WriteDelay)
 	session.SetMtu(cfg.MTU)
@@ -105,17 +111,18 @@ func applyKCPXSessionConfig(session *kcp.UDPSession, cfg KCPXConfig) {
 	session.SetWindowSize(cfg.SndWnd, cfg.RcvWnd)
 }
 
-func applyKCPXDialSocketConfig(session *kcp.UDPSession, cfg KCPXConfig) {
-	if session == nil {
-		return
-	}
-	if err := session.SetDSCP(cfg.DSCP); err != nil {
+func configureKCPSocket(session interface {
+	SetDSCP(int) error
+	SetReadBuffer(int) error
+	SetWriteBuffer(int) error
+}, dscp, buf int) {
+	if err := session.SetDSCP(dscp); err != nil {
 		log.Println("SetDSCP:", err)
 	}
-	if err := session.SetReadBuffer(cfg.SockBuf); err != nil {
+	if err := session.SetReadBuffer(buf); err != nil {
 		log.Println("SetReadBuffer:", err)
 	}
-	if err := session.SetWriteBuffer(cfg.SockBuf); err != nil {
+	if err := session.SetWriteBuffer(buf); err != nil {
 		log.Println("SetWriteBuffer:", err)
 	}
 }

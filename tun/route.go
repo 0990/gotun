@@ -12,12 +12,6 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// cryptoOutput 是 failoverOutput 为出口模式额外提供的「带加密」取流能力：
-// 取流的同时返回所选 member 的 output 侧加密助手。
-type cryptoOutput interface {
-	GetStreamWithCrypto() (core.IStream, *CryptoHelper, error)
-}
-
 // routeService 智能路由入口 service，同时承载出口(output)/入口(input)两种模式。
 // 与 Server/Frpc/Frps 并列，是一个受 manager 管理的 Service。
 type routeService struct {
@@ -27,7 +21,7 @@ type routeService struct {
 
 	// 出口模式专有
 	input        input
-	output       output
+	output       *failoverOutput
 	cryptoHelper *CryptoHelper
 
 	// 入口模式（透明转发）专有
@@ -73,14 +67,6 @@ func newRouteService(cfg RouteConfig, mgr *Manager) (*routeService, error) {
 
 // buildOutputMode 构造出口模式：本地 input + 故障转移组合 output
 func (s *routeService) buildOutputMode() error {
-	proto, addr, err := parseProtocol(s.cfg.Listen)
-	if err != nil {
-		return err
-	}
-	// 复用普通 tunnel 的 input 配置形态（proto@addr + InProtoCfg）
-	_ = proto
-	_ = addr
-
 	input, err := newInput(s.cfg.Listen, s.cfg.InProtoCfg, NewUplinkCounter(s.cfg.Name, s.cfg.Listen), NewDownlinkCounter(s.cfg.Name, s.cfg.Listen))
 	if err != nil {
 		return err
@@ -112,7 +98,7 @@ func (s *routeService) Run() error {
 	if s.cfg.Mode == RouteModeInput {
 		return s.runInputMode()
 	}
-	return s.runOutputMode()
+	return s.runForwarder(s.input, s.output, s.handleOutputStream)
 }
 
 // watchSwitch 轮询首选 member，发现变化时写入切换记录，直至 Close
@@ -138,65 +124,10 @@ func (s *routeService) watchSwitch() {
 	}
 }
 
-// runOutputMode 出口模式：与普通 Server 相同的 input->output 数据路径
-func (s *routeService) runOutputMode() error {
-	s.SetStatus("output run...")
-	if err := s.output.Run(); err != nil {
-		s.SetStatus(fmt.Sprintf("output run:%s", err.Error()))
-		return err
-	}
-
-	s.SetStatus("input run...")
-	s.input.SetOnNewStream(s.handleOutputStream)
-	if err := s.input.Run(); err != nil {
-		s.SetStatus(fmt.Sprintf("input run:%s", err.Error()))
-		return err
-	}
-
-	s.SetStatus("running")
-	return nil
-}
-
-// handleOutputStream 出口模式数据面：与 Server.handleInputStream 同构，
-// 区别在于 output 是 failoverOutput，且出站流用「所选 member 自己的 output 侧加密」包裹，
-// 使整条「客户端 -> 路由入口 -> member.output(加密+帧头) -> 出口解密 -> 目标」链路走通。
+// 客户端与入口明文通信，出站流使用选中成员自己的加密和帧头配置。
 func (s *routeService) handleOutputStream(src core.IStream) {
 	defer src.Close()
-
-	// 路由入口保持明文：客户端直接对路由讲 socks5，不做加解密
-	srcStream, err := s.cryptoHelper.WrapSrc(src)
-	if err != nil {
-		logrus.WithError(err).Error("wrap src")
-		return
-	}
-
-	co, ok := s.output.(cryptoOutput)
-	if !ok {
-		// 出口模式 s.output 恒为 *failoverOutput，正常不会走到；兜底按原逻辑处理
-		logrus.Error("route output 非 failoverOutput，无法套用 member 加密")
-		return
-	}
-
-	// 选址 + 取流 + 取该 member 的 output 侧加密助手，三者对应同一个 member
-	dst, dstCrypto, err := co.GetStreamWithCrypto()
-	if err != nil {
-		logrus.WithError(err).Error("route output openStream")
-		return
-	}
-	defer dst.Close()
-
-	if dstCrypto == nil {
-		// 防御：仅当未来出现非 *Server 的 streamDialer 时才可能为 nil
-		dstCrypto = s.cryptoHelper
-	}
-
-	dstStream, err := dstCrypto.WrapDst(dst)
-	if err != nil {
-		logrus.WithError(err).Error("wrap dst")
-		return
-	}
-
-	s.cryptoHelper.PipePrepared(dstStream, srcStream)
+	s.cryptoHelper.forward(src, s.output.GetStreamWithCrypto)
 }
 
 // runInputMode 入口模式：裸 TCP 透明转发
@@ -259,21 +190,14 @@ func relayConn(a, b net.Conn) {
 	defer b.Close()
 
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(b, a)
-		if tc, ok := b.(*net.TCPConn); ok {
+	copyTo := func(dst, src net.Conn) {
+		_, _ = io.Copy(dst, src)
+		if tc, ok := dst.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
-	}()
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(a, b)
-		if tc, ok := a.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
-		}
-	}()
+	}
+	wg.Go(func() { copyTo(a, b) })
+	wg.Go(func() { copyTo(b, a) })
 	wg.Wait()
 }
 

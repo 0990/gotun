@@ -1,16 +1,9 @@
 package tunnel
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/0990/gotun/pkg/util"
-	"github.com/0990/gotun/server/echo"
-	"github.com/0990/gotun/server/httpproxy"
-	"github.com/0990/gotun/server/socks5client"
-	"github.com/0990/gotun/tun"
 	"io"
-	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,174 +13,59 @@ import (
 
 	"github.com/0990/gotun/admin/model"
 	"github.com/0990/gotun/admin/response"
+	"github.com/0990/gotun/pkg/util"
+	"github.com/0990/gotun/server/echo"
+	"github.com/0990/gotun/server/httpproxy"
+	"github.com/0990/gotun/server/socks5client"
+	"github.com/0990/gotun/tun"
 )
 
-func List(mgr *tun.Manager, version string) func(writer http.ResponseWriter, request *http.Request) {
-	return func(writer http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{
-					Code: http.StatusInternalServerError,
-					Msg:  fmt.Sprintf("%v", err),
-				})
-				writer.Write(msg)
-			}
-		}()
-
-		// Get page
-		err := request.ParseForm()
-		if err != nil {
-			panic(err.Error())
-		}
-
-		page := request.FormValue("page")
-		if page == "" {
-			page = "1"
-		}
-
-		pageInt, err := strconv.Atoi(page)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		ss := mgr.AllService()
-
-		type ConfigX struct {
-			tun.Config
-			Status    string
-			Quality   tun.QualitySummary
-			Bandwidth tun.BandwidthSummary
-		}
-
-		var cfgs []ConfigX
-		for _, v := range ss {
-			cfg := v.Cfg()
-			status := v.Status()
-			cfgs = append(cfgs, ConfigX{
-				Config:    cfg,
-				Status:    status,
-				Quality:   v.QualitySummary(),
-				Bandwidth: v.BandwidthSummary(),
-			})
-		}
-
-		sort.Slice(cfgs, func(i, j int) bool {
-			return cfgs[i].CreatedAt.Unix() > cfgs[j].CreatedAt.Unix()
-		})
-
-		var records []model.Tunnel
-		for _, cfg := range cfgs {
-			record := Config2Model(cfg.Config)
-			record.Status = cfg.Status
-			record.QualitySummary = model.QualitySummary(cfg.Quality)
-			record.BandwidthSummary = bandwidthSummaryToModel(cfg.Bandwidth)
+func List(mgr *tun.Manager, version string) func(http.ResponseWriter, *http.Request) {
+	return response.ListHandler(version, func() []model.Tunnel {
+		services := mgr.AllService()
+		records := make([]model.Tunnel, 0, len(services))
+		for _, svc := range services {
+			record := Config2Model(svc.Cfg())
+			record.Status = svc.Status()
+			record.QualitySummary = model.QualitySummary(svc.QualitySummary())
+			record.BandwidthSummary = bandwidthSummaryToModel(svc.BandwidthSummary())
 			records = append(records, record)
 		}
-
-		if records == nil {
-			records = make([]model.Tunnel, 0)
-		}
-
-		totalNums := len(records)
-		pageSize := 20
-		totalPages := math.Ceil(float64(totalNums) / float64(pageSize))
-
-		ret := response.Ret{
-			Code: http.StatusOK,
-			Data: response.List{
-				List:    &records,
-				Version: version,
-				Pagination: response.Pagination{
-					PageSize:    pageSize,
-					TotalNums:   totalNums,
-					TotalPages:  int(totalPages),
-					CurrentPage: pageInt,
-				},
-			},
-		}
-
-		d, err := json.Marshal(&ret)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		_, err = writer.Write(d)
-		if err != nil {
-			panic(err.Error())
-		}
-	}
+		sort.Slice(records, func(i, j int) bool { return records[i].CreatedAt > records[j].CreatedAt })
+		return records
+	})
 }
 
-func Quality(mgr *tun.Manager) func(w http.ResponseWriter, request *http.Request) {
-	return func(writer http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{
-					Code: http.StatusInternalServerError,
-					Msg:  fmt.Sprintf("%v", err),
-				})
-				writer.Write(msg)
-			}
-		}()
-
-		name := request.FormValue("name")
+func withService(mgr *tun.Manager, query func(string, tun.Service) response.Ret) http.HandlerFunc {
+	return response.JSON(func(r *http.Request) (response.Ret, error) {
+		name := r.FormValue("name")
 		if name == "" {
-			panic(errors.New("lose name"))
+			return response.Ret{}, errors.New("lose name")
 		}
-
 		service, ok := mgr.GetService(name)
 		if !ok {
-			panic(errors.New("tun not exist"))
+			return response.Ret{}, errors.New("tun not exist")
 		}
+		return query(name, service), nil
+	})
+}
 
+func Quality(mgr *tun.Manager) func(http.ResponseWriter, *http.Request) {
+	return withService(mgr, func(name string, service tun.Service) response.Ret {
 		details := make(map[string]tun.QualitySnapshot)
 		for key, snapshot := range service.QualityDetails() {
 			snapshot.LastOKAt = snapshot.LastOKAt.In(util.BeijingLocation)
 			details[key] = snapshot
 		}
-		ret := response.Ret{
-			Code: http.StatusOK,
-			Data: map[string]interface{}{
-				"name":    name,
-				"summary": service.QualitySummary(),
-				"details": details,
-			},
-		}
 
-		d, err := json.Marshal(&ret)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		_, err = writer.Write(d)
-		if err != nil {
-			panic(err.Error())
-		}
-	}
+		return response.Ret{Code: http.StatusOK, Data: map[string]any{
+			"name": name, "summary": service.QualitySummary(), "details": details,
+		}}
+	})
 }
 
-func Bandwidth(mgr *tun.Manager) func(w http.ResponseWriter, request *http.Request) {
-	return func(writer http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{
-					Code: http.StatusInternalServerError,
-					Msg:  fmt.Sprintf("%v", err),
-				})
-				writer.Write(msg)
-			}
-		}()
-
-		name := request.FormValue("name")
-		if name == "" {
-			panic(errors.New("lose name"))
-		}
-
-		service, ok := mgr.GetService(name)
-		if !ok {
-			panic(errors.New("tun not exist"))
-		}
-
+func Bandwidth(mgr *tun.Manager) func(http.ResponseWriter, *http.Request) {
+	return withService(mgr, func(name string, service tun.Service) response.Ret {
 		summary, err := service.BandwidthTest()
 		msg := "success"
 		if err != nil {
@@ -196,127 +74,69 @@ func Bandwidth(mgr *tun.Manager) func(w http.ResponseWriter, request *http.Reque
 			msg = summary.LastError
 		}
 
-		ret := response.Ret{
-			Code: http.StatusOK,
-			Msg:  msg,
-			Data: map[string]interface{}{
-				"name":    name,
-				"summary": summary,
-			},
-		}
-
-		d, marshalErr := json.Marshal(&ret)
-		if marshalErr != nil {
-			panic(marshalErr.Error())
-		}
-
-		_, writeErr := writer.Write(d)
-		if writeErr != nil {
-			panic(writeErr.Error())
-		}
-	}
+		return response.Ret{Code: http.StatusOK, Msg: msg, Data: map[string]any{"name": name, "summary": summary}}
+	})
 }
 
-func Probe(mgr *tun.Manager) func(w http.ResponseWriter, request *http.Request) {
-	return func(writer http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{
-					Code: http.StatusInternalServerError,
-					Msg:  fmt.Sprintf("%v", err),
-				})
-				writer.Write(msg)
-			}
-		}()
-
+func Probe(mgr *tun.Manager) func(http.ResponseWriter, *http.Request) {
+	return response.JSON(func(*http.Request) (response.Ret, error) {
 		services := mgr.AllService()
 		started := 0
-		skipped := 0
-		for _, service := range services {
-			if service.Probe() {
+		for _, svc := range services {
+			if svc.Probe() {
 				started++
-				continue
 			}
-			skipped++
 		}
-
-		ret := response.Ret{
+		skipped := len(services) - started
+		return response.Ret{
 			Code: http.StatusOK,
 			Msg:  fmt.Sprintf("probe triggered for %d tunnel(s), skipped %d tunnel(s)", started, skipped),
-			Data: map[string]int{
-				"started": started,
-				"skipped": skipped,
-			},
-		}
-
-		d, err := json.Marshal(&ret)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		_, err = writer.Write(d)
-		if err != nil {
-			panic(err.Error())
-		}
-	}
+			Data: map[string]int{"started": started, "skipped": skipped},
+		}, nil
+	})
 }
 
-func Create(mgr *tun.Manager) func(writer http.ResponseWriter, request *http.Request) {
-	return func(writer http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{
-					Code: http.StatusInternalServerError,
-					Msg:  fmt.Sprintf("%v", err),
-				})
-				writer.Write(msg)
-			}
-		}()
-
-		body, err := io.ReadAll(request.Body)
+func save(apply func(tun.Config) error) http.HandlerFunc {
+	return response.Change(func(data model.Tunnel) error {
+		cfg, err := Model2Config(&data)
 		if err != nil {
-			panic(err.Error())
+			return err
 		}
-
-		data := model.Tunnel{}
-		err = json.Unmarshal(body, &data)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		err = addTunByModel(mgr, data)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		ret := response.Ret{
-			Code: http.StatusOK,
-			Msg:  "success",
-		}
-
-		d, err := json.Marshal(&ret)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		_, err = writer.Write(d)
-		if err != nil {
-			panic(err.Error())
-		}
-	}
+		return apply(*cfg)
+	})
 }
 
-func addTunByModel(mgr *tun.Manager, m model.Tunnel) error {
-	cfg, err := Model2Config(&m)
-	if err != nil {
-		return err
-	}
+func Create(mgr *tun.Manager) func(http.ResponseWriter, *http.Request) {
+	return save(func(cfg tun.Config) error { return mgr.AddService(cfg, true) })
+}
 
-	err = mgr.AddService(*cfg, true)
-	if err != nil {
-		return err
-	}
-	return nil
+func Import(mgr *tun.Manager) func(http.ResponseWriter, *http.Request) {
+	return Create(mgr)
+}
+
+func Edit(mgr *tun.Manager) func(http.ResponseWriter, *http.Request) {
+	return save(mgr.ReplaceServiceByUUID)
+}
+
+func Delete(mgr *tun.Manager) func(http.ResponseWriter, *http.Request) {
+	return save(func(cfg tun.Config) error { return mgr.RemoveService(cfg.Name) })
+}
+
+func SetDisabled(mgr *tun.Manager) func(http.ResponseWriter, *http.Request) {
+	return response.JSON(func(r *http.Request) (response.Ret, error) {
+		payload, err := response.Body[response.Toggle](r)
+		if err != nil {
+			return response.Ret{}, err
+		}
+		if payload.Name == "" {
+			return response.Ret{}, errors.New("lose name")
+		}
+		msg := "enabled"
+		if payload.Disabled {
+			msg = "disabled"
+		}
+		return response.Ret{Code: http.StatusOK, Msg: msg}, mgr.SetServiceDisabled(payload.Name, payload.Disabled)
+	})
 }
 
 func Model2Config(ls *model.Tunnel) (*tun.Config, error) {
@@ -374,219 +194,8 @@ func ParseTime2String(t time.Time) string {
 	return util.FormatBeijingTime(t, time.RFC3339)
 }
 
-func Edit(mgr *tun.Manager) func(writer http.ResponseWriter, request *http.Request) {
-	return func(writer http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{
-					Code: http.StatusInternalServerError,
-					Msg:  fmt.Sprintf("%v", err),
-				})
-				writer.Write(msg)
-			}
-		}()
-
-		body, err := io.ReadAll(request.Body)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		data := model.Tunnel{}
-		err = json.Unmarshal(body, &data)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		cfg, err := Model2Config(&data)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		err = mgr.ReplaceServiceByUUID(*cfg)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		ret := response.Ret{
-			Code: http.StatusOK,
-			Msg:  "success",
-		}
-
-		d, err := json.Marshal(&ret)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		_, err = writer.Write(d)
-		if err != nil {
-			panic(err.Error())
-		}
-	}
-}
-
-func Delete(mgr *tun.Manager) func(writer http.ResponseWriter, request *http.Request) {
-	return func(writer http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{
-					Code: http.StatusInternalServerError,
-					Msg:  fmt.Sprintf("%v", err),
-				})
-				writer.Write(msg)
-			}
-		}()
-
-		body, err := io.ReadAll(request.Body)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		data := model.Tunnel{}
-		err = json.Unmarshal(body, &data)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		cfg, err := Model2Config(&data)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		err = mgr.RemoveService(cfg.Name)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		ret := response.Ret{
-			Code: http.StatusOK,
-			Msg:  "success",
-		}
-
-		d, err := json.Marshal(&ret)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		_, err = writer.Write(d)
-		if err != nil {
-			panic(err.Error())
-		}
-	}
-}
-
-func SetDisabled(mgr *tun.Manager) func(writer http.ResponseWriter, request *http.Request) {
-	return func(writer http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{
-					Code: http.StatusInternalServerError,
-					Msg:  fmt.Sprintf("%v", err),
-				})
-				writer.Write(msg)
-			}
-		}()
-
-		body, err := io.ReadAll(request.Body)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		payload := struct {
-			Name     string `json:"name"`
-			Disabled bool   `json:"disabled"`
-		}{}
-		err = json.Unmarshal(body, &payload)
-		if err != nil {
-			panic(err.Error())
-		}
-		if payload.Name == "" {
-			panic(errors.New("lose name"))
-		}
-
-		err = mgr.SetServiceDisabled(payload.Name, payload.Disabled)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		msg := "enabled"
-		if payload.Disabled {
-			msg = "disabled"
-		}
-
-		ret := response.Ret{
-			Code: http.StatusOK,
-			Msg:  msg,
-		}
-
-		d, err := json.Marshal(&ret)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		_, err = writer.Write(d)
-		if err != nil {
-			panic(err.Error())
-		}
-	}
-}
-
-func Import(mgr *tun.Manager) func(writer http.ResponseWriter, request *http.Request) {
-	return func(writer http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{
-					Code: http.StatusInternalServerError,
-					Msg:  fmt.Sprintf("%v", err),
-				})
-				writer.Write(msg)
-			}
-		}()
-
-		body, err := io.ReadAll(request.Body)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		cfg := &model.Tunnel{}
-		err = json.Unmarshal(body, cfg)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		err = addTunByModel(mgr, *cfg)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		ret := response.Ret{
-			Code: http.StatusOK,
-			Msg:  "success",
-		}
-
-		d, err := json.Marshal(&ret)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		_, err = writer.Write(d)
-		if err != nil {
-			panic(err.Error())
-		}
-	}
-}
-
-func Export(mgr *tun.Manager) func(w http.ResponseWriter, request *http.Request) {
-	return func(w http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{
-					Code: http.StatusInternalServerError,
-					Msg:  fmt.Sprintf("%v", err),
-				})
-				w.Write(msg)
-			}
-		}()
-
+func Export(mgr *tun.Manager) func(http.ResponseWriter, *http.Request) {
+	return response.Recover(func(w http.ResponseWriter, request *http.Request) {
 		name := request.FormValue("name")
 
 		_, exist := mgr.GetService(name)
@@ -615,21 +224,11 @@ func Export(mgr *tun.Manager) func(w http.ResponseWriter, request *http.Request)
 
 		file.Seek(0, 0)
 		io.Copy(w, file)
-	}
+	})
 }
 
-func CheckServer(mgr *tun.Manager) func(w http.ResponseWriter, request *http.Request) {
-	return func(writer http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{
-					Code: http.StatusInternalServerError,
-					Msg:  fmt.Sprintf("%v", err),
-				})
-				writer.Write(msg)
-			}
-		}()
-
+func CheckServer(mgr *tun.Manager) func(http.ResponseWriter, *http.Request) {
+	return response.JSON(func(request *http.Request) (response.Ret, error) {
 		request.ParseForm()
 
 		serverType := request.FormValue("serverType")
@@ -640,31 +239,23 @@ func CheckServer(mgr *tun.Manager) func(w http.ResponseWriter, request *http.Req
 		var result string
 		switch serverType {
 		case "echo":
-			req := "hello"
-			response, err := echo.CheckTCP(targetAddr, req, time.Second*2)
-			elapseMS := time.Since(now).Milliseconds()
-			if err != nil {
-				result += fmt.Sprintf("tcp failed:%s,elapse:%dms \n", err.Error(), elapseMS)
-			} else {
-				if response != req {
-					result += fmt.Sprintf("tcp failed,RTT:%dms,req:%s,resp:%s \n", elapseMS, req, response)
-				} else {
-					result += fmt.Sprintf("tcp passed,RTT:%dms,req:%s,resp:%s \n", elapseMS, req, response)
+			const req = "hello"
+			for _, test := range []struct {
+				network, padding string
+				check            func(string, string, time.Duration) (string, error)
+			}{{"tcp", " ", echo.CheckTCP}, {"udp", "", echo.CheckUDP}} {
+				now := time.Now()
+				reply, err := test.check(targetAddr, req, 2*time.Second)
+				ms := time.Since(now).Milliseconds()
+				if err != nil {
+					result += fmt.Sprintf("%s failed:%s,elapse:%dms%s\n", test.network, err, ms, test.padding)
+					continue
 				}
-			}
-
-			now = time.Now()
-			response, err = echo.CheckUDP(targetAddr, req, time.Second*2)
-			elapseMS = time.Since(now).Milliseconds()
-
-			if err != nil {
-				result += fmt.Sprintf("udp failed:%s,elapse:%dms\n", err.Error(), elapseMS)
-			} else {
-				if response != req {
-					result += fmt.Sprintf("udp failed,RTT:%dms,req:%s,resp:%s \n", elapseMS, req, response)
-				} else {
-					result += fmt.Sprintf("udp passed,RTT:%dms,req:%s,resp:%s \n", elapseMS, req, response)
+				status := "passed"
+				if reply != req {
+					status = "failed"
 				}
+				result += fmt.Sprintf("%s %s,RTT:%dms,req:%s,resp:%s \n", test.network, status, ms, req, reply)
 			}
 		case "socks5":
 			clientCfg, testWebUrl, err := socks5client.ParseUrl(targetAddr)
@@ -706,22 +297,9 @@ func CheckServer(mgr *tun.Manager) func(w http.ResponseWriter, request *http.Req
 				result += fmt.Sprintf("passed,RTT:%dms,response(ipinfo.io):%s", elapseMS, response)
 			}
 		default:
-			panic(errors.New("server type not support"))
+			return response.Ret{}, errors.New("server type not support")
 		}
 
-		ret := response.Ret{
-			Code: http.StatusOK,
-			Msg:  result,
-		}
-
-		d, err := json.Marshal(&ret)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		_, err = writer.Write(d)
-		if err != nil {
-			panic(err.Error())
-		}
-	}
+		return response.Ret{Code: http.StatusOK, Msg: result}, nil
+	})
 }

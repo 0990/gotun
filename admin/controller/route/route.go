@@ -3,10 +3,7 @@
 package route
 
 import (
-	"encoding/json"
-	"fmt"
-	"io"
-	"math"
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -16,14 +13,6 @@ import (
 	"github.com/0990/gotun/pkg/util"
 	"github.com/0990/gotun/tun"
 )
-
-// handler 内部复用的处理逻辑，mode 为 tun.RouteModeOutput / tun.RouteModeInput
-type handler struct {
-	mgr  *tun.Manager
-	mode string
-}
-
-// ---- DTO 转换 ----
 
 func routeToModel(rs tun.RouteService) model.Route {
 	cfg := rs.RouteCfg()
@@ -93,89 +82,32 @@ func modelToRoute(m *model.Route) tun.RouteConfig {
 	}
 }
 
-// ---- handlers ----
-
-// List 返回该模式下的全部入口（含实时状态）
-func List(mgr *tun.Manager, mode string, version string) func(http.ResponseWriter, *http.Request) {
-	h := &handler{mgr: mgr, mode: mode}
-	return func(writer http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{Code: http.StatusInternalServerError, Msg: fmt.Sprintf("%v", err)})
-				writer.Write(msg)
-			}
-		}()
-
-		if err := request.ParseForm(); err != nil {
-			panic(err.Error())
-		}
-		page := request.FormValue("page")
-		if page == "" {
-			page = "1"
-		}
-		pageInt, err := strconv.Atoi(page)
-		if err != nil {
-			panic(err.Error())
-		}
-
-		routes := h.mgr.AllRoute(h.mode)
-		records := []model.Route{}
+func List(mgr *tun.Manager, mode, version string) func(http.ResponseWriter, *http.Request) {
+	return response.ListHandler(version, func() []model.Route {
+		routes := mgr.AllRoute(mode)
+		records := make([]model.Route, 0, len(routes))
 		for _, rs := range routes {
 			records = append(records, routeToModel(rs))
 		}
 		sort.Slice(records, func(i, j int) bool { return records[i].CreatedAt > records[j].CreatedAt })
-
-		totalNums := len(records)
-		pageSize := 20
-		totalPages := math.Ceil(float64(totalNums) / float64(pageSize))
-
-		ret := response.Ret{
-			Code: http.StatusOK,
-			Data: response.List{
-				List:    &records,
-				Version: version,
-				Pagination: response.Pagination{
-					PageSize:    pageSize,
-					TotalNums:   totalNums,
-					TotalPages:  int(totalPages),
-					CurrentPage: pageInt,
-				},
-			},
-		}
-		d, err := json.Marshal(&ret)
-		if err != nil {
-			panic(err.Error())
-		}
-		if _, err := writer.Write(d); err != nil {
-			panic(err.Error())
-		}
-	}
+		return records
+	})
 }
 
 // SwitchLog 返回指定入口的最近 member 切换记录（最新在前）
 func SwitchLog(mgr *tun.Manager, mode string) func(http.ResponseWriter, *http.Request) {
-	h := &handler{mgr: mgr, mode: mode}
-	return func(writer http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{Code: http.StatusInternalServerError, Msg: fmt.Sprintf("%v", err)})
-				writer.Write(msg)
-			}
-		}()
-
-		if err := request.ParseForm(); err != nil {
-			panic(err.Error())
+	return response.JSON(func(r *http.Request) (response.Ret, error) {
+		if err := r.ParseForm(); err != nil {
+			return response.Ret{}, err
 		}
-		name := request.FormValue("name")
+		name := r.FormValue("name")
 		if name == "" {
-			panic("lose name")
+			return response.Ret{}, errors.New("lose name")
 		}
-
-		svc, ok := h.mgr.GetRoute(name)
-		if !ok || svc.RouteCfg().Mode != h.mode {
-			panic("route not exist")
+		svc, ok := mgr.GetRoute(name)
+		if !ok || svc.RouteCfg().Mode != mode {
+			return response.Ret{}, errors.New("route not exist")
 		}
-
 		records := []model.RouteSwitchEvent{}
 		for _, e := range svc.SwitchEvents() {
 			records = append(records, model.RouteSwitchEvent{
@@ -186,144 +118,41 @@ func SwitchLog(mgr *tun.Manager, mode string) func(http.ResponseWriter, *http.Re
 			})
 		}
 
-		d, err := json.Marshal(&response.Ret{Code: http.StatusOK, Data: records})
-		if err != nil {
-			panic(err.Error())
-		}
-		if _, err := writer.Write(d); err != nil {
-			panic(err.Error())
-		}
-	}
+		return response.Ret{Code: http.StatusOK, Data: records}, nil
+	})
 }
 
-// Create 新建入口（禁用态可直接创建；启用态创建失败会返回校验错误）
 func Create(mgr *tun.Manager, mode string) func(http.ResponseWriter, *http.Request) {
-	h := &handler{mgr: mgr, mode: mode}
-	return func(writer http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{Code: http.StatusInternalServerError, Msg: fmt.Sprintf("%v", err)})
-				writer.Write(msg)
-			}
-		}()
-
-		body, err := io.ReadAll(request.Body)
-		if err != nil {
-			panic(err.Error())
-		}
-		data := model.Route{}
-		if err := json.Unmarshal(body, &data); err != nil {
-			panic(err.Error())
-		}
-		data.Mode = h.mode // 模式由端点决定，不信任客户端
-
-		cfg := modelToRoute(&data)
-		if err := h.mgr.AddRoute(cfg, true); err != nil {
-			panic(err.Error())
-		}
-
-		d, _ := json.Marshal(&response.Ret{Code: http.StatusOK, Msg: "success"})
-		if _, err := writer.Write(d); err != nil {
-			panic(err.Error())
-		}
-	}
+	return response.Change(func(data model.Route) error {
+		data.Mode = mode // 模式由端点决定，不信任客户端。
+		return mgr.AddRoute(modelToRoute(&data), true)
+	})
 }
 
-// Edit 按 UUID 编辑入口
 func Edit(mgr *tun.Manager, mode string) func(http.ResponseWriter, *http.Request) {
-	h := &handler{mgr: mgr, mode: mode}
-	return func(writer http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{Code: http.StatusInternalServerError, Msg: fmt.Sprintf("%v", err)})
-				writer.Write(msg)
-			}
-		}()
-
-		body, err := io.ReadAll(request.Body)
-		if err != nil {
-			panic(err.Error())
-		}
-		data := model.Route{}
-		if err := json.Unmarshal(body, &data); err != nil {
-			panic(err.Error())
-		}
-		data.Mode = h.mode
-
-		cfg := modelToRoute(&data)
-		if err := h.mgr.ReplaceRouteByUUID(cfg); err != nil {
-			panic(err.Error())
-		}
-
-		d, _ := json.Marshal(&response.Ret{Code: http.StatusOK, Msg: "success"})
-		if _, err := writer.Write(d); err != nil {
-			panic(err.Error())
-		}
-	}
+	return response.Change(func(data model.Route) error {
+		data.Mode = mode
+		return mgr.ReplaceRouteByUUID(modelToRoute(&data))
+	})
 }
 
-// Delete 按 UUID 删除入口
 func Delete(mgr *tun.Manager, mode string) func(http.ResponseWriter, *http.Request) {
-	h := &handler{mgr: mgr, mode: mode}
-	return func(writer http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{Code: http.StatusInternalServerError, Msg: fmt.Sprintf("%v", err)})
-				writer.Write(msg)
-			}
-		}()
-
-		body, err := io.ReadAll(request.Body)
-		if err != nil {
-			panic(err.Error())
-		}
-		data := model.Route{}
-		if err := json.Unmarshal(body, &data); err != nil {
-			panic(err.Error())
-		}
-
-		if err := h.mgr.RemoveRouteByUUID(data.UUID); err != nil {
-			panic(err.Error())
-		}
-
-		d, _ := json.Marshal(&response.Ret{Code: http.StatusOK, Msg: "success"})
-		if _, err := writer.Write(d); err != nil {
-			panic(err.Error())
-		}
-	}
+	return response.Change(func(data model.Route) error { return mgr.RemoveRouteByUUID(data.UUID) })
 }
 
-// SetDisabled 启用/禁用入口
 func SetDisabled(mgr *tun.Manager, mode string) func(http.ResponseWriter, *http.Request) {
-	h := &handler{mgr: mgr, mode: mode}
-	return func(writer http.ResponseWriter, request *http.Request) {
-		defer func() {
-			if err := recover(); err != nil {
-				msg, _ := json.Marshal(response.Ret{Code: http.StatusInternalServerError, Msg: fmt.Sprintf("%v", err)})
-				writer.Write(msg)
-			}
-		}()
-
-		if err := request.ParseForm(); err != nil {
-			panic(err.Error())
+	return response.JSON(func(r *http.Request) (response.Ret, error) {
+		if err := r.ParseForm(); err != nil {
+			return response.Ret{}, err
 		}
-		name := request.FormValue("name")
-		disabledStr := request.FormValue("disabled")
+		name := r.FormValue("name")
 		if name == "" {
-			panic("lose name")
+			return response.Ret{}, errors.New("lose name")
 		}
-		disabled, err := strconv.ParseBool(disabledStr)
+		disabled, err := strconv.ParseBool(r.FormValue("disabled"))
 		if err != nil {
-			panic(err.Error())
+			return response.Ret{}, err
 		}
-
-		if err := h.mgr.SetRouteDisabled(name, disabled); err != nil {
-			panic(err.Error())
-		}
-
-		d, _ := json.Marshal(&response.Ret{Code: http.StatusOK, Msg: "success"})
-		if _, err := writer.Write(d); err != nil {
-			panic(err.Error())
-		}
-	}
+		return response.Ret{Code: http.StatusOK, Msg: "success"}, mgr.SetRouteDisabled(name, disabled)
+	})
 }

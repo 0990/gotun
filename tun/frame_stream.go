@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
-	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,8 +32,8 @@ type ProbeResp struct {
 }
 
 type FrameStream struct {
-	stream core.IStream
-	role   streamRole
+	stream
+	role streamRole
 
 	pending []byte
 	writeMu sync.Mutex
@@ -51,26 +50,6 @@ func NewFrameStream(stream core.IStream, role streamRole) *FrameStream {
 		role:         role,
 		probeWaiters: make(map[uint64]chan ProbeResp),
 	}
-}
-
-func (s *FrameStream) ID() string {
-	return s.stream.ID()
-}
-
-func (s *FrameStream) RemoteAddr() net.Addr {
-	return s.stream.RemoteAddr()
-}
-
-func (s *FrameStream) LocalAddr() net.Addr {
-	return s.stream.LocalAddr()
-}
-
-func (s *FrameStream) SetReadDeadline(t time.Time) error {
-	return s.stream.SetReadDeadline(t)
-}
-
-func (s *FrameStream) Close() error {
-	return s.stream.Close()
 }
 
 func (s *FrameStream) Read(p []byte) (int, error) {
@@ -92,25 +71,10 @@ func (s *FrameStream) Read(p []byte) (int, error) {
 				s.pending = append(s.pending[:0], payload[n:]...)
 			}
 			return n, nil
-		case frameTypeProbeReq:
-			req, err := decodeProbeReq(payload)
-			if err != nil {
+		case frameTypeProbeReq, frameTypeProbeResp:
+			if err := s.handleProbeFrame(frameType, payload); err != nil {
 				return 0, err
 			}
-			resp := ProbeResp{
-				Seq:          req.Seq,
-				SentUnixNano: req.SentUnixNano,
-				RecvUnixNano: time.Now().UnixNano(),
-			}
-			if err := s.WriteProbeResp(resp); err != nil {
-				return 0, err
-			}
-		case frameTypeProbeResp:
-			resp, err := decodeProbeResp(payload)
-			if err != nil {
-				return 0, err
-			}
-			s.notifyProbeWaiter(resp)
 		case frameTypeBandwidthDone:
 			if s.role == streamRoleBandwidth {
 				return 0, io.EOF
@@ -183,31 +147,32 @@ func (s *FrameStream) ServeControlLoop() error {
 			return err
 		}
 		switch frameType {
-		case frameTypeProbeReq:
-			req, err := decodeProbeReq(payload)
-			if err != nil {
+		case frameTypeProbeReq, frameTypeProbeResp:
+			if err := s.handleProbeFrame(frameType, payload); err != nil {
 				return err
 			}
-			resp := ProbeResp{
-				Seq:          req.Seq,
-				SentUnixNano: req.SentUnixNano,
-				RecvUnixNano: time.Now().UnixNano(),
-			}
-			if err := s.WriteProbeResp(resp); err != nil {
-				return err
-			}
-		case frameTypeProbeResp:
-			resp, err := decodeProbeResp(payload)
-			if err != nil {
-				return err
-			}
-			s.notifyProbeWaiter(resp)
 		case frameTypeBusiness:
 			return errors.New("unexpected business frame on probe stream")
 		default:
 			return errors.New("unknown frame type")
 		}
 	}
+}
+
+func (s *FrameStream) handleProbeFrame(kind byte, payload []byte) error {
+	if kind == frameTypeProbeReq {
+		req, err := decodeProbeReq(payload)
+		if err != nil {
+			return err
+		}
+		return s.WriteProbeResp(ProbeResp{Seq: req.Seq, SentUnixNano: req.SentUnixNano, RecvUnixNano: time.Now().UnixNano()})
+	}
+	resp, err := decodeProbeResp(payload)
+	if err != nil {
+		return err
+	}
+	s.notifyProbeWaiter(resp)
+	return nil
 }
 
 func (s *FrameStream) writeFrame(frameType byte, payload []byte) error {
