@@ -149,6 +149,10 @@ func NewQualityTracker(service, output string, readCounter, writeCounter stats.C
 func (q *QualityTracker) initStatusMetric() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if q.enabled {
+		probeSuccessCounter.WithLabelValues(q.service, q.output)
+		probeFailureCounter.WithLabelValues(q.service, q.output)
+	}
 	q.updatePrometheusLocked()
 }
 

@@ -280,7 +280,7 @@ func relayConn(a, b net.Conn) {
 func (s *routeService) Close() error {
 	s.closeOnce.Do(func() {
 		if s.selector.quality != nil {
-			s.selector.quality.cancel()
+			s.selector.quality.close()
 		}
 		close(s.watchStop)
 		if s.cfg.Mode == RouteModeOutput {

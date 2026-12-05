@@ -42,6 +42,13 @@ func (m *Manager) QueryProbeHistory(ctx context.Context, filter probehistory.Fil
 	return m.history.Query(ctx, filter)
 }
 
+func (m *Manager) ProbeHistoryTimeline(ctx context.Context, filter probehistory.Filter) (probehistory.Timeline, error) {
+	if m.history == nil {
+		return probehistory.Timeline{}, errors.New("探测历史尚未启用")
+	}
+	return m.history.Timeline(ctx, filter)
+}
+
 func (m *Manager) recordProbeHistory(record probehistory.Record) {
 	if m.history == nil {
 		return

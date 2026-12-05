@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -71,4 +72,96 @@ func TestProbeHistoryHandler(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProbeHistoryTimelineForRouteMember(t *testing.T) {
+	dir := t.TempDir()
+	mgr := tun.NewManager(dir)
+	if err := mgr.OpenProbeHistory(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.CloseProbeHistory() })
+	for _, cfg := range []tun.Config{
+		{UUID: "member-id", Name: "member", Input: "socks5x@127.0.0.1:1080", Disabled: true},
+		{UUID: "legacy-id", Name: "legacy", Input: "tcp@127.0.0.1:1081", Disabled: true},
+	} {
+		if err := mgr.AddService(cfg, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, cfg := range []tun.RouteConfig{
+		{UUID: "route-a", Name: "入口甲", Listen: "127.0.0.1:1082", Members: []string{"member"}, Mode: tun.RouteModeInput, Disabled: true},
+		{UUID: "route-b", Name: "入口乙", Listen: "127.0.0.1:1083", Members: []string{"member"}, Mode: tun.RouteModeInput, Disabled: true},
+		{UUID: "route-old", Name: "旧入口", Listen: "127.0.0.1:1084", Members: []string{"legacy"}, Mode: tun.RouteModeInput, Disabled: true},
+	} {
+		if err := mgr.AddRoute(cfg, false); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			entry, _ := mgr.GetRoute(cfg.Name)
+			_ = entry.Close()
+		})
+	}
+	w, err := probehistory.Open(filepath.Join(dir, "probe-history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	start := time.Now().Add(-time.Hour).Truncate(time.Second)
+	end := start.Add(10*time.Minute - time.Millisecond)
+	record := func(uuid, route, kind, status string, at time.Time) {
+		t.Helper()
+		if err := w.Record(probehistory.Record{TunnelUUID: uuid, RouteUUID: route, Kind: kind, Status: status, Time: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("member-id", "route-a", "route", "failed", start)
+	record("member-id", "route-a", "route", "slow", start.Add(800*time.Millisecond))
+	record("member-id", "route-a", "route", "failed", start.Add(-time.Millisecond))
+	record("member-id", "route-a", "route", "failed", end.Add(time.Millisecond))
+	record("member-id", "route-b", "route", "common_failure", start)
+	record("member-id", "", "frame", "failed", start)
+	record("legacy-id", "", "frame", "failed", start)
+	for i := 0; i < 70; i++ {
+		record("member-id", "route-a", "route", "normal", end)
+	}
+	if err := w.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	handler := ProbeHistory(mgr)
+	request := func(query string, wantCode int, data any) {
+		t.Helper()
+		resp := httptest.NewRecorder()
+		url := fmt.Sprintf("/api/tunnel/probe_history?since=%d&until=%d&%s", start.UnixMilli(), end.UnixMilli(), query)
+		handler(resp, httptest.NewRequest("GET", url, nil))
+		ret := struct {
+			Code int `json:"code"`
+			Data any `json:"data"`
+		}{Data: data}
+		if err := json.Unmarshal(resp.Body.Bytes(), &ret); err != nil || ret.Code != wantCode {
+			t.Fatalf("意外响应：%s，错误：%v", resp.Body.String(), err)
+		}
+	}
+	var timeline probehistory.Timeline
+	request("view=timeline&route_uuid=route-a&member=member", 200, &timeline)
+	if timeline.SinceMS != start.UnixMilli() || timeline.UntilMS != end.UnixMilli() || len(timeline.Buckets) != 3 {
+		t.Fatalf("时间图应限制到指定时间和入口：%+v", timeline)
+	}
+	if early, slow, latest := timeline.Buckets[0], timeline.Buckets[1], timeline.Buckets[2]; early.Index != 0 || early.Status != "failed" || early.Count != 1 || slow.Index != 0 || slow.Status != "slow" || slow.Count != 1 || latest.Index >= 360 || latest.Status != "normal" || latest.Count != 70 {
+		t.Fatalf("时间图应保留同桶内多种结果、早期失败及尾端: %+v", timeline.Buckets)
+	}
+	request("view=timeline&route_uuid=route-a&member=member&status=failed", 200, &timeline)
+	if len(timeline.Buckets) != 1 || timeline.Buckets[0].Count != 1 {
+		t.Fatalf("结果筛选无效：%+v", timeline)
+	}
+	request("view=timeline&route_uuid=route-old&member=legacy", 200, &timeline)
+	if len(timeline.Buckets) != 1 || timeline.Buckets[0].Status != "failed" || timeline.Buckets[0].Count != 1 {
+		t.Fatalf("旧入口应显示成员的帧探测：%+v", timeline)
+	}
+	var page probehistory.Page
+	request("route_uuid=route-b&member=member", 200, &page)
+	if len(page.Records) != 1 || page.Records[0].RouteUUID != "route-b" {
+		t.Fatalf("明细应使用相同的入口范围：%+v", page)
+	}
+	request("view=timeline&route_uuid=route-a&member=legacy", 404, nil)
 }

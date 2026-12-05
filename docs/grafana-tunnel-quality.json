@@ -1,0 +1,210 @@
+{
+  "title": "gotun 隧道网络质量",
+  "uid": "gotun-probe-quality",
+  "tags": ["gotun", "prometheus"],
+  "description": "按隧道和时间查看帧探测的连接状态、失败比例和 RTT，以及智能路由完整链路探测的异常结果和 P95 耗时。",
+  "schemaVersion": 41,
+  "version": 1,
+  "timezone": "Asia/Shanghai",
+  "refresh": "30s",
+  "time": {"from": "now-6h", "to": "now"},
+  "templating": {
+    "list": [
+      {
+        "name": "prometheus",
+        "label": "数据源",
+        "type": "datasource",
+        "query": "prometheus",
+        "refresh": 1,
+        "options": []
+      },
+      {
+        "name": "instance",
+        "label": "实例",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+        "definition": "label_values({__name__=~\"gotun_probe_status|gotun_route_probe_results_total\"}, instance)",
+        "query": {
+          "query": "label_values({__name__=~\"gotun_probe_status|gotun_route_probe_results_total\"}, instance)",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {"text": ["All"], "value": ["$__all"]},
+        "options": []
+      },
+      {
+        "name": "service",
+        "label": "隧道",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+        "definition": "label_values({__name__=~\"gotun_probe_status|gotun_route_probe_results_total\",instance=~\"${instance:regex}\"}, service)",
+        "query": {
+          "query": "label_values({__name__=~\"gotun_probe_status|gotun_route_probe_results_total\",instance=~\"${instance:regex}\"}, service)",
+          "refId": "StandardVariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {"text": ["All"], "value": ["$__all"]},
+        "options": []
+      },
+      {
+        "name": "route_window",
+        "label": "完整链路统计窗口",
+        "type": "custom",
+        "query": "5 分钟 : 5m,15 分钟 : 15m,1 小时 : 1h,3 小时 : 3h",
+        "current": {"text": "5 分钟", "value": "5m", "selected": true},
+        "options": [
+          {"text": "5 分钟", "value": "5m", "selected": true},
+          {"text": "15 分钟", "value": "15m", "selected": false},
+          {"text": "1 小时", "value": "1h", "selected": false},
+          {"text": "3 小时", "value": "3h", "selected": false}
+        ]
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "state-timeline",
+      "title": "隧道帧探测状态",
+      "description": "每行一条隧道。最近 5 分钟无探测时留空，短暂失败也可在下方的失败比例中查看。",
+      "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 11},
+      "targets": [
+        {
+          "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+          "expr": "gotun_probe_status{instance=~\"${instance:regex}\",service=~\"${service:regex}\"} and (increase(gotun_probe_success_total{instance=~\"${instance:regex}\",service=~\"${service:regex}\"}[5m]) > 0 or increase(gotun_probe_failure_total{instance=~\"${instance:regex}\",service=~\"${service:regex}\"}[5m]) > 0)",
+          "legendFormat": "{{service}} · {{output}} · {{instance}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {"text": "不可用", "color": "red", "index": 1},
+                "1": {"text": "正常", "color": "green", "index": 3},
+                "-1": {"text": "未探测", "color": "gray", "index": 0},
+                "0.5": {"text": "不稳定", "color": "orange", "index": 2}
+              }
+            }
+          ],
+          "color": {"mode": "thresholds"},
+          "custom": {"spanNulls": false}
+        },
+        "overrides": []
+      },
+      "options": {
+        "mergeValues": true,
+        "showValue": "auto",
+        "rowHeight": 0.85,
+        "legend": {"showLegend": false},
+        "tooltip": {"mode": "single"}
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "帧探测失败比例",
+      "description": "基于逐次探测的累计计数，包含两次 Prometheus 抓取之间发生的失败。",
+      "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+      "gridPos": {"x": 0, "y": 11, "w": 12, "h": 9},
+      "targets": [
+        {
+          "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+          "expr": "rate(gotun_probe_failure_total{instance=~\"${instance:regex}\",service=~\"${service:regex}\"}[$__rate_interval]) / ((rate(gotun_probe_success_total{instance=~\"${instance:regex}\",service=~\"${service:regex}\"}[$__rate_interval]) + rate(gotun_probe_failure_total{instance=~\"${instance:regex}\",service=~\"${service:regex}\"}[$__rate_interval])) > 0)",
+          "legendFormat": "{{service}} · {{output}} · {{instance}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "percentunit", "min": 0, "max": 1, "custom": {"spanNulls": false}},
+        "overrides": []
+      },
+      "options": {
+        "legend": {"displayMode": "table", "placement": "bottom", "calcs": ["max"], "showLegend": true},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "帧探测平均 RTT",
+      "description": "显示近期成功样本的滑动窗口平均 RTT。近期无成功探测或当前不可用时留空。",
+      "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+      "gridPos": {"x": 12, "y": 11, "w": 12, "h": 9},
+      "targets": [
+        {
+          "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+          "expr": "gotun_probe_rtt_ms{instance=~\"${instance:regex}\",service=~\"${service:regex}\"} and (gotun_probe_status{instance=~\"${instance:regex}\",service=~\"${service:regex}\"} > 0) and (increase(gotun_probe_success_total{instance=~\"${instance:regex}\",service=~\"${service:regex}\"}[5m]) > 0)",
+          "legendFormat": "{{service}} · {{output}} · {{instance}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {"defaults": {"unit": "ms", "min": 0, "custom": {"spanNulls": false}}, "overrides": []},
+      "options": {
+        "legend": {"displayMode": "table", "placement": "bottom", "calcs": ["max"], "showLegend": true},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "完整链路异常比例",
+      "description": "按智能路由入口和隧道区分慢、失败、共同失败。共同失败表示同一轮多个可用成员全部失败。",
+      "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+      "gridPos": {"x": 0, "y": 20, "w": 12, "h": 10},
+      "targets": [
+        {
+          "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+          "expr": "rate(gotun_route_probe_results_total{instance=~\"${instance:regex}\",service=~\"${service:regex}\",result=~\"slow|failed|common_failure\"}[$route_window]) / ignoring(result) group_left() (sum without (result) (rate(gotun_route_probe_results_total{instance=~\"${instance:regex}\",service=~\"${service:regex}\"}[$route_window])) > 0)",
+          "legendFormat": "{{service}} · {{route}} · {{instance}} · {{result}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "percentunit", "min": 0, "max": 1, "custom": {"spanNulls": false}},
+        "overrides": []
+      },
+      "options": {
+        "legend": {"displayMode": "table", "placement": "bottom", "calcs": ["max"], "showLegend": true},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "完整链路下载耗时 P95",
+      "description": "按智能路由入口和隧道显示成功下载的耗时分布。失败由异常比例面板展示。",
+      "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+      "gridPos": {"x": 12, "y": 20, "w": 12, "h": 10},
+      "targets": [
+        {
+          "datasource": {"type": "prometheus", "uid": "${prometheus}"},
+          "expr": "histogram_quantile(0.95, rate(gotun_route_probe_duration_seconds_bucket{instance=~\"${instance:regex}\",service=~\"${service:regex}\"}[$route_window])) and (rate(gotun_route_probe_duration_seconds_count{instance=~\"${instance:regex}\",service=~\"${service:regex}\"}[$route_window]) > 0)",
+          "legendFormat": "{{service}} · {{route}} · {{instance}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0, "custom": {"spanNulls": false}}, "overrides": []},
+      "options": {
+        "legend": {"displayMode": "table", "placement": "bottom", "calcs": ["max"], "showLegend": true},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      }
+    }
+  ]
+}

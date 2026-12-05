@@ -62,7 +62,7 @@
                                 <span class="g-endpoint">{{ row.listen }}</span>
                             </td>
                             <td>
-                                <div v-for="(name, index) in row.members" :key="name" class="g-member">
+                                <div v-for="(name, index) in row.members" :key="index" class="g-member g-member-probe">
                                     <span class="g-priority">{{ index + 1 }}</span
                                     ><span class="g-member-name">{{ name }}</span
                                     ><span class="g-preferred" v-if="row.preferred_member === name">当前</span
@@ -74,6 +74,7 @@
                                         v-if="(row.member_no_health || []).indexOf(name) >= 0"
                                         >无健康数据</span
                                     >
+                                    <button class="g-btn-link g-member-probe-button" :aria-label="'查看探测 · ' + row.name + ' · ' + name" @click="invokeProbeHistory(row, name)">查看探测</button>
                                 </div>
                                 <div v-if="row.member_quality" class="g-route-quality">
                                     <div v-for="name in row.members" :key="name" :title="((row.member_quality || {})[name] || {}).last_error">
@@ -139,7 +140,7 @@
                             <span>监听</span><span class="g-endpoint">{{ row.listen }}</span>
                         </div>
                         <div class="g-card-members">
-                            <div v-for="(name, index) in row.members" :key="name" class="g-member">
+                            <div v-for="(name, index) in row.members" :key="index" class="g-member g-member-probe">
                                 <span class="g-priority">{{ index + 1 }}</span
                                 ><span class="g-member-name">{{ name }}</span
                                 ><span class="g-preferred" v-if="row.preferred_member === name">当前</span
@@ -149,6 +150,7 @@
                                 ><span class="g-danger" v-if="(row.member_no_health || []).indexOf(name) >= 0"
                                     >无健康数据</span
                                 >
+                                <button class="g-btn-link g-member-probe-button" :aria-label="'查看探测 · ' + row.name + ' · ' + name" @click="invokeProbeHistory(row, name)">查看探测</button>
                             </div>
                         </div>
                         <div v-for="warning in row.probe_warnings" :key="warning" class="g-form-note g-danger">{{ warning }}</div>
@@ -194,6 +196,7 @@
             ></g-list-footer>
         </section>
         <p class="g-page-note"><g-icon name="info"></g-icon>搜索与状态统计针对当前已加载列表。</p>
+        <g-probe-history :target="historyTarget" @close="historyTarget = null"></g-probe-history>
         <i-modal
             v-model="editModal"
             :title="editModalData.uuid ? '编辑入口' : '新建入口'"
@@ -341,9 +344,11 @@
 <script type="text/javascript">
 module.exports = {
     mixins: [window.GotunUI.list],
+    components: { "g-probe-history": httpVueLoader("/render?path=/shared/probe_history") },
     data: function () {
         return {
             main_data: [],
+            historyTarget: null,
             pageTotal: 0,
             pageSize: 0,
             tunnelOptions: [],
@@ -382,6 +387,9 @@ module.exports = {
         },
     },
     methods: {
+        invokeProbeHistory: function (row, name) {
+            this.historyTarget = { routeUUID: row.uuid, routeName: row.name, name: name, kind: row.probe_mode === "legacy_frame" ? "frame" : "route" };
+        },
         defaultQuality: function (value) {
             return Object.assign({ download_url: "https://speed.cloudflare.com/__down?bytes=16384", connectivity_url: "https://www.gstatic.com/generate_204", download_status: 200, connectivity_status: 204, download_bytes: 16384, interval_sec: 30, timeout_ms: 5000, normal_ms: 2000 }, value || {});
         },

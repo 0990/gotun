@@ -35,6 +35,7 @@ type Record struct {
 
 type Filter struct {
 	TunnelUUID string
+	RouteUUID  string
 	Since      time.Time
 	Until      time.Time
 	Kind       string
@@ -102,7 +103,8 @@ func Open(filename string) (*Store, error) {
 			error TEXT NOT NULL
 		);
 		CREATE INDEX IF NOT EXISTS probe_tunnel_id ON probe_history(tunnel_uuid, id DESC);
-		CREATE INDEX IF NOT EXISTS probe_time ON probe_history(probed_at);`)
+		CREATE INDEX IF NOT EXISTS probe_time ON probe_history(probed_at);
+		CREATE INDEX IF NOT EXISTS probe_tunnel_time ON probe_history(tunnel_uuid, probed_at, kind, route_uuid, status);`)
 	if err == nil {
 		err = s.prune(time.Now())
 	}
@@ -285,24 +287,12 @@ func (s *Store) Query(ctx context.Context, f Filter) (Page, error) {
 	if f.TunnelUUID == "" {
 		return page, errors.New("缺少隧道 UUID")
 	}
-	cutoff := time.Now().Add(-Retention)
-	if f.Since.Before(cutoff) {
-		f.Since = cutoff
-	}
-	if f.Until.IsZero() {
-		f.Until = time.Now()
-	}
+	f = f.retained(time.Now())
 	if f.Limit <= 0 || f.Limit > 100 {
 		f.Limit = 50
 	}
-	query := `SELECT id, tunnel_uuid, probed_at, kind, route_uuid, route_name, status, duration_ms, connectivity, error FROM probe_history WHERE tunnel_uuid = ? AND probed_at >= ? AND probed_at <= ?`
-	args := []any{f.TunnelUUID, f.Since.UnixMilli(), f.Until.UnixMilli()}
-	for _, condition := range []struct{ column, value string }{{"kind", f.Kind}, {"status", f.Status}} {
-		if condition.value != "" {
-			query += " AND " + condition.column + " = ?"
-			args = append(args, condition.value)
-		}
-	}
+	where, args := f.historyConditions()
+	query := `SELECT id, tunnel_uuid, probed_at, kind, route_uuid, route_name, status, duration_ms, connectivity, error FROM probe_history` + where
 	if f.BeforeID > 0 {
 		query += " AND id < ?"
 		args = append(args, f.BeforeID)
@@ -329,4 +319,27 @@ func (s *Store) Query(ctx context.Context, f Filter) (Page, error) {
 		page.NextBefore = page.Records[len(page.Records)-1].ID
 	}
 	return page, rows.Err()
+}
+
+func (f Filter) retained(now time.Time) Filter {
+	cutoff := now.Add(-Retention)
+	if f.Since.Before(cutoff) {
+		f.Since = cutoff
+	}
+	if f.Until.IsZero() {
+		f.Until = now
+	}
+	return f
+}
+
+func (f Filter) historyConditions() (string, []any) {
+	where := " WHERE tunnel_uuid = ? AND probed_at >= ? AND probed_at <= ?"
+	args := []any{f.TunnelUUID, f.Since.UnixMilli(), f.Until.UnixMilli()}
+	for _, condition := range []struct{ column, value string }{{"kind", f.Kind}, {"status", f.Status}, {"route_uuid", f.RouteUUID}} {
+		if condition.value != "" {
+			where += " AND " + condition.column + " = ?"
+			args = append(args, condition.value)
+		}
+	}
+	return where, args
 }

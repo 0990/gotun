@@ -54,6 +54,7 @@ const routeFixture = (id) => ({
     preferred_member: tunnels[0].name,
     member_health: { [tunnels[0].name]: "up", [tunnels[1].name]: "unknown" },
 });
+const primaryMemberName = tunnels[0].name;
 const backupMemberName = tunnels[1].name;
 const records = {
     tunnel: tunnels,
@@ -97,11 +98,13 @@ let failHistory = false;
 const historyReads = [];
 const historyTime = new Date(Math.floor((Date.now() - 5 * 60000) / 1000) * 1000 + 8 * 3600000).toISOString().slice(0, 19);
 const historyFixture = Array.from({ length: 55 }, (_, i) => ({
-    id: i + 1, tunnel_uuid: "a", time: historyTime + ".123+08:00",
+    id: i + 2, tunnel_uuid: "a", time: historyTime + ".123+08:00",
     kind: i % 2 ? "route" : "frame", route_name: i % 2 ? "socks5-password" : "",
+    route_uuid: i % 2 ? (i % 4 === 1 ? "input" : "priority") : "",
     status: i % 2 ? "failed" : "normal", duration_ms: i % 2 ? 5000 : 159,
     connectivity: i % 2 ? "ok" : "", error: i % 2 ? "下载探测超时" : "",
 }));
+historyFixture.unshift({ ...historyFixture[1], id: 1, time: new Date(Date.parse(historyTime + "+08:00") - 7200000).toISOString() });
 
 function json(res, data) {
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -164,8 +167,23 @@ const server = http.createServer(async (req, res) => {
                 if (failHistory) return json(res, { code: 500, msg: "历史查询失败测试" });
                 const before = Number(url.searchParams.get("before") || Infinity);
                 const since = Number(url.searchParams.get("since")), until = Number(url.searchParams.get("until"));
-                const kind = url.searchParams.get("kind"), status = url.searchParams.get("status");
-                const matches = historyFixture.filter(row => row.tunnel_uuid === url.searchParams.get("uuid") && row.id < before && Date.parse(row.time) >= since && Date.parse(row.time) <= until && (!kind || row.kind === kind) && (!status || row.status === status)).reverse();
+                const route = records.route_input.find(route => route.uuid === url.searchParams.get("route_uuid"));
+                const member = url.searchParams.get("member");
+                const uuid = route ? tunnels.find(tunnel => tunnel.name === member)?.uuid : url.searchParams.get("uuid");
+                const kind = route ? (route.probe_mode === "legacy_frame" ? "frame" : "route") : url.searchParams.get("kind");
+                const status = url.searchParams.get("status");
+                const matches = historyFixture.filter(row => row.tunnel_uuid === uuid && row.id < before && Date.parse(row.time) >= since && Date.parse(row.time) <= until && (!kind || row.kind === kind) && (!status || row.status === status) && (!route || kind === "frame" || row.route_uuid === route.uuid)).reverse();
+                if (url.searchParams.get("view") === "timeline") {
+                    const step = Math.max(1000, Math.ceil((until - since + 1) / 360));
+                    const buckets = new Map();
+                    for (const row of matches) {
+                        const index = Math.floor((Date.parse(row.time) - since) / step);
+                        const key = index + "/" + row.status;
+                        if (!buckets.has(key)) buckets.set(key, { index, status: row.status, count: 0 });
+                        buckets.get(key).count++;
+                    }
+                    return json(res, { code: 200, data: { since_ms: since, until_ms: until, step_ms: step, buckets: [...buckets.values()].sort((a, b) => a.index - b.index) } });
+                }
                 const rows = matches.slice(0, 50);
                 return json(res, { code: 200, data: { records: rows, next_before: matches.length > 50 ? rows.at(-1).id : 0 } });
             }
@@ -213,7 +231,7 @@ const server = http.createServer(async (req, res) => {
             const component = url.searchParams.get("path");
             assert.match(
                 component,
-                /^\/(layout\/default|tunnel\/(list|create|edit)|route_(input|output)\/list|service\/list)$/,
+                /^\/(layout\/default|shared\/probe_history|tunnel\/(list|create|edit)|route_(input|output)\/list|service\/list)$/,
             );
             file = path.join(root, "admin/view", component + ".html");
         } else if (url.pathname === "/login") file = path.join(root, "admin/view/login.html");
@@ -312,6 +330,35 @@ async function main() {
     const modal = () => page.locator(".ivu-modal:visible");
     const save = () => modal().locator(".ivu-modal-footer").getByText("保存配置", { exact: true });
     try {
+        const closeProbe = async () => {
+            await modal().locator(".ivu-modal-close").click();
+            await modal().waitFor({ state: "hidden" });
+        };
+        await goto("route_input");
+        await page.getByRole("button", { name: "查看探测 · auto_input · " + primaryMemberName }).click();
+        await modal().getByText("auto_input · 完整链路探测", { exact: true }).waitFor();
+        await modal().getByText("15 次探测", { exact: true }).waitFor();
+        assert.equal(historyReads.at(-1).route_uuid, "input");
+        assert.equal(historyReads.at(-1).member, primaryMemberName);
+        await screenshot("desktop-route-history");
+        await modal().getByRole("button", { name: "逐条记录", exact: true }).click();
+        await modal().getByText("入口：socks5-password", { exact: true }).first().waitFor();
+        assert.equal(historyReads.at(-1).route_uuid, "input");
+        await closeProbe();
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.getByRole("button", { name: "查看探测 · auto_priority · " + primaryMemberName }).click();
+        await modal().getByText("auto_priority · 完整链路探测", { exact: true }).waitFor();
+        await modal().getByText("13 次探测", { exact: true }).waitFor();
+        assert.equal(historyReads.at(-1).route_uuid, "priority");
+        await overflow();
+        await screenshot("mobile-route-history");
+        await closeProbe();
+        await page.getByRole("button", { name: "查看探测 · auto_legacy · " + backupMemberName }).click();
+        await modal().getByText("auto_legacy · 隧道帧探测", { exact: true }).waitFor();
+        await modal().getByText("此范围内暂无探测记录", { exact: true }).waitFor();
+        assert.equal(historyReads.at(-1).member, backupMemberName);
+        await closeProbe();
+        await page.setViewportSize({ width: 1440, height: 1050 });
         await goto("tunnel");
         await page.locator(".g-desktop-table tbody tr").first().waitFor();
         assert.equal(await page.locator(".g-summary>div").nth(1).locator("strong").textContent(), "1");
@@ -319,13 +366,32 @@ async function main() {
         await page.locator(".g-desktop-table .g-more").first().click();
         await page.locator(".ivu-dropdown-transfer:visible").getByText("探测历史", { exact: true }).click();
         await modal().getByText("探测历史 - goai_tcpmux_pw", { exact: true }).waitFor();
+        await modal().getByText("56 次探测", { exact: true }).waitFor();
+        assert.equal(historyReads.at(-1).view, "timeline");
+        assert.equal(await modal().locator(".g-history-plot .g-history-failed .g-history-mark").count(), 2);
+        assert.equal(await modal().locator(".g-history-plot .g-history-normal .g-history-mark").count(), 1);
+        assert.equal(await modal().locator(".g-history-table").count(), 0);
+        const plot = modal().getByRole("group", { name: /探测状态分布/ });
+        await plot.focus();
+        await modal().locator(".g-history-inspect").getByText("失败 1 次", { exact: true }).waitFor();
+        await plot.press("Enter");
+        await modal().getByText("1 次探测", { exact: true }).waitFor();
+        assert.equal(await modal().getByLabel("时间范围").inputValue(), "custom");
+        await modal().getByRole("button", { name: "返回上个范围", exact: true }).click();
+        await modal().getByText("56 次探测", { exact: true }).waitFor();
+        await screenshot("desktop-history-timeline");
+        await page.setViewportSize({ width: 390, height: 844 });
+        await overflow();
+        await screenshot("mobile-history-timeline");
+        await page.setViewportSize({ width: 1440, height: 1050 });
+        await modal().getByRole("button", { name: "逐条记录", exact: true }).click();
         await modal().getByText(historyTime.replace("T", " "), { exact: true }).first().waitFor();
         assert.equal(await modal().locator(".ivu-table-tbody tr").count(), 50);
         assert.equal(historyReads.at(-1).uuid, "a");
         await modal().getByRole("button", { name: "下一页", exact: true }).click();
         await modal().getByText("第 2 页", { exact: true }).waitFor();
-        await page.waitForFunction(() => document.querySelectorAll(".ivu-modal:not([style*='display: none']) .ivu-table-tbody tr").length === 5);
-        assert.equal(historyReads.at(-1).before, "6");
+        await page.waitForFunction(() => document.querySelectorAll(".ivu-modal:not([style*='display: none']) .ivu-table-tbody tr").length === 6);
+        assert.equal(historyReads.at(-1).before, "7");
         await modal().getByRole("button", { name: "上一页", exact: true }).click();
         await modal().getByText("第 1 页", { exact: true }).waitFor();
         await modal().getByLabel("探测类型").selectOption("route");
@@ -353,17 +419,18 @@ async function main() {
         };
         await historyQuery(() => modal().getByLabel("探测类型").selectOption(""));
         const preset = historyReads.at(-1);
-        await historyQuery(() => modal().getByLabel("时间范围").selectOption("custom"));
         const beijingInput = ms => new Date(Number(ms) + 8 * 3600000).toISOString().slice(0, 19);
         const startInput = modal().getByLabel("开始时间（北京时间）", { exact: true });
         const endInput = modal().getByLabel("结束时间（北京时间）", { exact: true });
-        assert.equal(await startInput.inputValue(), beijingInput(preset.since), "自定义初值应使用北京时间");
+        assert.equal(await startInput.inputValue(), beijingInput(preset.since), "快捷范围应直接显示北京时间");
         assert.equal(await endInput.inputValue(), beijingInput(preset.until));
         const changeTime = async (input, value) => {
             await input.fill(value);
             await input.dispatchEvent("change");
         };
         await historyQuery(() => changeTime(startInput, historyTime));
+        assert.equal(await modal().getByLabel("时间范围").inputValue(), "custom", "编辑起止时间应自动切换为自定义");
+        assert.equal(await endInput.inputValue(), beijingInput(preset.until), "只修改开始时间应保留当前结束时间");
         await historyQuery(() => changeTime(endInput, historyTime));
         assert.equal(await modal().locator(".ivu-table-tbody tr").count(), 50, "相同起止秒应包含该秒内的记录");
         const custom = { ...historyReads.at(-1) };
@@ -397,8 +464,8 @@ async function main() {
         await historyQuery(() => changeTime(startInput, historyTime));
         await historyQuery(() => changeTime(endInput, historyTime));
         await historyQuery(() => modal().getByLabel("时间范围").selectOption("1"));
-        assert.equal(await startInput.count(), 0);
         assert.equal(Number(historyReads.at(-1).until) - Number(historyReads.at(-1).since), 3600000);
+        assert.equal(await startInput.inputValue(), beijingInput(historyReads.at(-1).since));
         await historyQuery(() => modal().getByLabel("时间范围").selectOption("custom"));
         assert.equal(historyReads.at(-1).since, custom.since, "切换回自定义应保留所选区间");
         await screenshot("desktop-history");
@@ -674,7 +741,7 @@ async function main() {
         await overflow();
         assert.deepEqual(errors, [], "浏览器运行错误");
         console.log(
-            "通过：四个页面、9 种宽度、文字对比度与地址字号、长 IPv6、默认运行中筛选、探测历史菜单/自定义时间区间/跨时区/筛选/翻页/错误重试、搜索筛选、保存失败重试、真实字段、四种服务、成员排序、两种入口策略共用探测配置与切换保留、优先级状态、旧版兼容提示、启停失败回退、导入导出、克隆删除、SOCKS5 双阶段检测、MTR 关闭与探测清理。",
+            "通过：四个页面、9 种宽度、文字对比度与地址字号、长 IPv6、默认运行中筛选、探测状态时间图/放大/入口线路/自定义时间区间/跨时区/筛选/翻页/错误重试、搜索筛选、保存失败重试、真实字段、四种服务、成员排序、两种入口策略共用探测配置与切换保留、优先级状态、旧版兼容提示、启停失败回退、导入导出、克隆删除、SOCKS5 双阶段检测、MTR 关闭与探测清理。",
         );
     } finally {
         await browser.close();

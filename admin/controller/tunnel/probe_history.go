@@ -3,6 +3,7 @@ package tunnel
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 	"github.com/0990/gotun/tun"
 )
 
-// ProbeHistory 按隧道 UUID 查询逐次探测，游标分页避免新结果造成翻页重复。
+// ProbeHistory 查询逐次明细或状态时间图，可限定到入口中的指定线路。
 func ProbeHistory(mgr *tun.Manager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -20,16 +21,36 @@ func ProbeHistory(mgr *tun.Manager) http.HandlerFunc {
 		reply := func(code int, message string, data any) {
 			_ = json.NewEncoder(w).Encode(response.Ret{Code: code, Msg: message, Data: data})
 		}
-		uuid := r.URL.Query().Get("uuid")
-		if uuid == "" {
+		params := r.URL.Query()
+		f := probehistory.Filter{TunnelUUID: params.Get("uuid"), Kind: params.Get("kind"), Status: params.Get("status"), Limit: 50}
+		if routeUUID := params.Get("route_uuid"); routeUUID != "" {
+			entry, ok := mgr.GetRouteByUUID(routeUUID)
+			if !ok || entry.RouteCfg().Mode != tun.RouteModeInput {
+				reply(404, "智能路由入口不存在", nil)
+				return
+			}
+			cfg := entry.RouteCfg()
+			member := params.Get("member")
+			if !slices.Contains(cfg.Members, member) {
+				reply(404, "该线路不属于此入口", nil)
+				return
+			}
+			svc, ok := mgr.GetService(member)
+			if !ok {
+				reply(404, "入口线路已不存在", nil)
+				return
+			}
+			f.TunnelUUID, f.Kind = svc.Cfg().UUID, "frame"
+			if cfg.ProbeMode == tun.RouteProbeFullPath {
+				f.Kind, f.RouteUUID = "route", routeUUID
+			}
+		} else if f.TunnelUUID == "" {
 			reply(400, "缺少隧道 UUID", nil)
 			return
-		}
-		if _, ok := mgr.GetServiceByUUID(uuid); !ok {
+		} else if _, ok := mgr.GetServiceByUUID(f.TunnelUUID); !ok {
 			reply(404, "隧道不存在", nil)
 			return
 		}
-		f := probehistory.Filter{TunnelUUID: uuid, Kind: r.URL.Query().Get("kind"), Status: r.URL.Query().Get("status"), Limit: 50}
 		if f.Kind != "" && f.Kind != "frame" && f.Kind != "route" {
 			reply(400, "未知探测类型", nil)
 			return
@@ -41,7 +62,7 @@ func ProbeHistory(mgr *tun.Manager) http.HandlerFunc {
 			return
 		}
 		for _, param := range []string{"since", "until", "before"} {
-			value := r.URL.Query().Get(param)
+			value := params.Get(param)
 			if value == "" {
 				continue
 			}
@@ -64,6 +85,15 @@ func ProbeHistory(mgr *tun.Manager) http.HandlerFunc {
 		}
 		if f.Since.After(f.Until) {
 			reply(400, "开始时间不能晚于结束时间", nil)
+			return
+		}
+		if params.Get("view") == "timeline" {
+			timeline, err := mgr.ProbeHistoryTimeline(r.Context(), f)
+			if err != nil {
+				reply(500, "查询探测时间图失败："+err.Error(), nil)
+				return
+			}
+			reply(200, "", timeline)
 			return
 		}
 		page, err := mgr.QueryProbeHistory(r.Context(), f)

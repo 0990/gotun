@@ -23,6 +23,7 @@ type routeProbeResult struct {
 	duration     time.Duration
 	err          string
 	connectivity string
+	skipped      bool
 }
 
 func newRouteProbeClient(parent context.Context, cfg Config, timeout time.Duration) (*http.Client, error) {

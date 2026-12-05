@@ -1,0 +1,320 @@
+<template>
+    <i-modal v-model="visible" :title="'探测历史 - ' + (target ? target.name : '')" :width="1080" class-name="g-dialog g-probe-dialog" footer-hide @on-visible-change="visibilityChanged">
+        <div class="g-history-toolbar">
+            <div class="g-segmented" role="group" aria-label="探测历史视图">
+                <button v-for="option in views" :key="option.id" :class="{active: view === option.id}" :aria-pressed="view === option.id ? 'true' : 'false'" @click="changeView(option.id)">{{ option.label }}</button>
+            </div>
+            <span v-if="target && target.routeUUID" class="g-subtext">{{ target.routeName }} · {{ target.kind === 'frame' ? '隧道帧探测' : '完整链路探测' }}</span>
+            <button v-if="zoomStack.length" class="g-btn-link g-history-back" @click="backRange">返回上个范围</button>
+        </div>
+        <div class="g-history-filters">
+            <label>时间范围
+                <select v-model="range" @change="changeRange">
+                    <option value="1">最近 1 小时</option>
+                    <option value="24">最近 24 小时</option>
+                    <option value="168">最近 7 天</option>
+                    <option value="custom">自定义时间区间</option>
+                </select>
+            </label>
+            <label>开始时间（北京时间）
+                <input type="datetime-local" step="1" :value="startInput" @change="editTime('start', $event.target.value)">
+            </label>
+            <label>结束时间（北京时间）
+                <input type="datetime-local" step="1" :value="endInput" @change="editTime('end', $event.target.value)">
+            </label>
+            <label v-if="target && !target.routeUUID">探测类型
+                <select v-model="kind" @change="resetQuery">
+                    <option value="">全部类型</option>
+                    <option value="frame">隧道帧探测</option>
+                    <option value="route">完整链路探测</option>
+                </select>
+            </label>
+            <label>探测结果
+                <select v-model="status" @change="resetQuery">
+                    <option value="">全部结果</option>
+                    <option v-for="result in statuses" :key="result.id" :value="result.id">{{ result.label }}</option>
+                </select>
+            </label>
+            <button class="g-btn" :disabled="loading" @click="refresh">刷新</button>
+        </div>
+        <p v-if="error" class="g-danger g-history-error" role="alert">{{ error }} <button v-if="retryable" class="g-btn-link" @click="load">重试</button></p>
+        <section v-if="view === 'timeline'" class="g-history-timeline" aria-label="探测状态时间图" :aria-busy="loading ? 'true' : 'false'">
+            <div class="g-history-chart-bar">
+                <span v-if="timeline && total" class="g-history-count">{{ total.toLocaleString('zh-CN') }} 次探测</span>
+            </div>
+            <div v-if="timeline && total" class="g-history-chart">
+                <div class="g-history-chart-label">探测状态</div>
+                <div class="g-history-chart-label g-history-time-label">时间（北京时间）</div>
+                <div class="g-history-legend">
+                    <div v-for="row in chartRows" :key="row.id" :class="'g-history-' + row.id">
+                        <span class="g-history-swatch"></span><span>{{ row.label }}</span>
+                    </div>
+                </div>
+                <div ref="plot" class="g-history-plot" role="group" tabindex="0" aria-label="探测状态分布，方向键选择时段，回车放大" @pointermove="pointAt" @pointerleave="activeBucket = -1" @click="zoomAtPointer" @focus="focusBucket" @keydown.left.prevent="moveBucket(-1)" @keydown.right.prevent="moveBucket(1)" @keydown.enter.prevent="zoomBucket(activeBucket)">
+                    <div v-for="row in chartRows" :key="row.id" class="g-history-track" :class="'g-history-' + row.id">
+                        <span v-for="bucket in row.buckets" :key="bucket.index" class="g-history-mark" :style="bucket.style"></span>
+                    </div>
+                    <div v-if="activeBucket >= 0" class="g-history-marker" :style="bucketStyle(activeBucket)"></div>
+                </div>
+                <div class="g-history-ticks" aria-hidden="true">
+                    <span v-for="(tick, index) in ticks" :key="index">{{ tick }}</span>
+                </div>
+                <div class="g-history-inspect" :aria-live="keyboardInspect ? 'polite' : 'off'">
+                    <template v-if="activeBucket >= 0">
+                        <strong>{{ inspectTime }}</strong>
+                        <span v-if="!inspectCounts.length">此时段无记录</span>
+                        <span v-for="item in inspectCounts" :key="item.id" :class="'g-history-' + item.id"><i class="g-history-swatch"></i>{{ item.label }} {{ item.count }} 次</span>
+                    </template>
+                    <span v-else>悬停查看次数，点击时段放大。</span>
+                </div>
+            </div>
+            <p v-else-if="!error" class="g-history-empty">{{ loading ? '正在读取探测记录…' : '此范围内暂无探测记录' }}</p>
+        </section>
+        <template v-else>
+            <div class="g-log-table g-history-table" :aria-busy="loading ? 'true' : 'false'">
+                <i-table :columns="columns" :data="records" :loading="loading" :height="400" size="small" no-data-text="此范围内暂无探测记录">
+                    <template slot="time" slot-scope="{ row }">{{ formatRecordTime(row.time) }}</template>
+                    <template slot="kind" slot-scope="{ row }">{{ row.kind === 'frame' ? '隧道帧探测' : '完整链路探测' }}<div v-if="row.route_name" class="g-subtext">入口：{{ row.route_name }}</div></template>
+                    <template slot="status" slot-scope="{ row }"><span class="g-history-record-status" :class="'g-history-' + row.status"><i class="g-history-swatch"></i>{{ statusLabel(row.status) }}</span></template>
+                    <template slot="duration" slot-scope="{ row }">{{ row.duration_ms >= 0 ? row.duration_ms + ' ms' : '—' }}</template>
+                    <template slot="detail" slot-scope="{ row }"><span>{{ row.error || '—' }}</span><div v-if="row.connectivity" class="g-subtext">{{ row.connectivity === 'ok' ? '连通确认成功' : '连通确认失败' }}</div></template>
+                </i-table>
+            </div>
+            <div class="g-history-pagination">
+                <button class="g-btn" :disabled="loading || !previous.length" @click="previousPage">上一页</button>
+                <span>第 {{ previous.length + 1 }} 页</span>
+                <button class="g-btn" :disabled="loading || !next" @click="nextPage">下一页</button>
+            </div>
+        </template>
+        <p class="g-form-note">逐次探测保留最近 7 天。时间图的空白表示该时段没有符合筛选的记录。</p>
+    </i-modal>
+</template>
+<script type="text/javascript">
+const hour = 3600000;
+const statuses = [
+    { id: "normal", label: "正常" },
+    { id: "slow", label: "慢" },
+    { id: "failed", label: "失败" },
+    { id: "common_failure", label: "共同失败" },
+];
+
+module.exports = {
+    props: { target: Object },
+    data: function () {
+        return {
+            visible: false, view: "timeline", range: "24", start: "", end: "", since: 0, until: 0, kind: "", status: "",
+            records: [], previous: [], before: 0, next: 0, loading: false, error: "", retryable: false, requestId: 0,
+            timeline: null, activeBucket: -1, keyboardInspect: false, zoomStack: [], statuses: statuses,
+            views: [{ id: "timeline", label: "状态时间图" }, { id: "records", label: "逐条记录" }],
+            columns: [
+                { title: "时间（北京时间）", slot: "time", width: 178 },
+                { title: "探测类型 / 所属入口", slot: "kind", minWidth: 160 },
+                { title: "结果", slot: "status", width: 98 },
+                { title: "耗时", slot: "duration", width: 92 },
+                { title: "异常 / 连通确认", slot: "detail", minWidth: 170 },
+            ],
+        };
+    },
+    watch: {
+        target: {
+            immediate: true,
+            handler: function (target) {
+                if (!target) return;
+                Object.assign(this, { view: "timeline", range: "24", start: "", end: "", kind: "", status: "", zoomStack: [] });
+                this.visible = true;
+                this.refresh();
+            },
+        },
+    },
+    beforeDestroy: function () { this.requestId += 1; },
+    computed: {
+        startInput: function () { return this.range === "custom" ? this.start : this.timeInput(this.since); },
+        endInput: function () { return this.range === "custom" ? this.end : this.timeInput(this.until); },
+        total: function () {
+            return this.timeline ? this.timeline.buckets.reduce((sum, bucket) => sum + bucket.count, 0) : 0;
+        },
+        chartRows: function () {
+            const rows = statuses.map(status => ({ ...status, buckets: [] }));
+            if (this.timeline) {
+                for (const bucket of this.timeline.buckets) {
+                    const row = rows.find(status => status.id === bucket.status);
+                    if (row) row.buckets.push({ index: bucket.index, style: this.bucketStyle(bucket.index) });
+                }
+            }
+            return rows;
+        },
+        ticks: function () {
+            const { since_ms: start, until_ms: end } = this.timeline;
+            const startText = this.timeInput(start);
+            const endText = this.timeInput(end);
+            const spansDays = startText.slice(0, 10) !== endText.slice(0, 10);
+            return [0, 0.25, 0.5, 0.75, 1].map(fraction => {
+                const time = this.timeInput(start + (end - start) * fraction);
+                if (spansDays) return time.slice(5, 16).replace("T", " ");
+                return time.slice(11, end - start < 5 * 60000 ? 19 : 16);
+            });
+        },
+        inspectTime: function () {
+            const [start, end] = this.bucketRange(this.activeBucket);
+            const startText = this.timeInput(start).replace("T", " ");
+            const endText = this.timeInput(end);
+            if (startText === endText.replace("T", " ")) return startText;
+            return startText + " – " + (startText.slice(0, 10) === endText.slice(0, 10) ? endText.slice(11) : endText.replace("T", " "));
+        },
+        inspectCounts: function () {
+            return this.timeline.buckets.filter(bucket => bucket.index === this.activeBucket)
+                .map(bucket => ({ id: bucket.status, label: this.statusLabel(bucket.status), count: bucket.count }));
+        },
+    },
+    methods: {
+        visibilityChanged: function (visible) {
+            if (!visible) {
+                this.requestId += 1;
+                this.loading = false;
+                this.$emit("close");
+            }
+        },
+        timeInput: function (value) { return value ? new Date(value + 8 * hour).toISOString().slice(0, 19) : ""; },
+        formatRecordTime: function (value) { return value ? value.replace("T", " ").replace(/(?:\.\d+)?[+]08:00$/, "") : "—"; },
+        statusLabel: function (value) { return (statuses.find(status => status.id === value) || {}).label || value; },
+        changeRange: function () {
+            this.zoomStack = [];
+            if (this.range === "custom" && !this.start && !this.end) {
+                this.start = this.timeInput(this.since);
+                this.end = this.timeInput(this.until);
+            }
+            return this.refresh();
+        },
+        editTime: function (field, value) {
+            this.zoomStack = [];
+            if (this.range !== "custom") {
+                this.start = this.startInput;
+                this.end = this.endInput;
+                this.range = "custom";
+            }
+            this[field] = value;
+            return this.resetQuery();
+        },
+        changeView: function (view) {
+            if (this.view === view) return;
+            this.view = view;
+            return this.resetQuery();
+        },
+        refresh: function () {
+            if (this.range !== "custom") {
+                this.until = Date.now();
+                this.since = this.until - Number(this.range) * hour;
+            }
+            return this.resetQuery();
+        },
+        resetQuery: function () {
+            this.previous = [];
+            this.before = 0;
+            return this.load();
+        },
+        load: async function () {
+            const requestId = ++this.requestId;
+            Object.assign(this, { loading: false, error: "", retryable: false, records: [], timeline: null, next: 0, activeBucket: -1 });
+            if (this.range === "custom") {
+                const since = Date.parse(this.start + "+08:00"), end = Date.parse(this.end + "+08:00");
+                if (!Number.isFinite(since) || !Number.isFinite(end)) {
+                    this.error = "请选择完整的开始时间和结束时间";
+                    return;
+                }
+                if (since > end) {
+                    this.error = "开始时间不能晚于结束时间";
+                    return;
+                }
+                this.since = since;
+                // 包含结束时间所在秒内的全部探测记录。
+                this.until = end + 999;
+            }
+            const { uuid, routeUUID, name } = this.target;
+            const params = new URLSearchParams({ since: this.since, until: this.until, status: this.status });
+            if (routeUUID) {
+                params.set("route_uuid", routeUUID);
+                params.set("member", name);
+            } else {
+                params.set("uuid", uuid);
+                params.set("kind", this.kind);
+            }
+            if (this.view === "timeline") params.set("view", "timeline");
+            if (this.before) params.set("before", this.before);
+            this.loading = true;
+            try {
+                const response = await this.axios.get("/api/tunnel/probe_history?" + params.toString());
+                if (requestId !== this.requestId) return;
+                if (response.data.code !== 200) throw new Error(response.data.msg || "查询失败");
+                const data = response.data.data;
+                if (this.view === "timeline") this.timeline = data;
+                else {
+                    this.records = data.records || [];
+                    this.next = data.next_before || 0;
+                }
+            } catch (error) {
+                if (requestId !== this.requestId) return;
+                this.error = error.message || "查询探测历史失败";
+                this.retryable = true;
+            } finally {
+                if (requestId === this.requestId) this.loading = false;
+            }
+        },
+        nextPage: function () {
+            this.previous.push(this.before);
+            this.before = this.next;
+            return this.load();
+        },
+        previousPage: function () {
+            this.before = this.previous.pop() || 0;
+            return this.load();
+        },
+        bucketRange: function (index) {
+            const { since_ms: since, until_ms: until, step_ms: step } = this.timeline;
+            const start = since + index * step;
+            return [start, Math.min(start + step - 1, until)];
+        },
+        bucketStyle: function (index) {
+            const [start, end] = this.bucketRange(index);
+            const span = this.timeline.until_ms - this.timeline.since_ms + 1;
+            return { left: (start - this.timeline.since_ms) / span * 100 + "%", width: (end - start + 1) / span * 100 + "%" };
+        },
+        pointAt: function (event) {
+            const rect = this.$refs.plot.getBoundingClientRect();
+            const { since_ms: since, until_ms: until, step_ms: step } = this.timeline;
+            const fraction = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+            this.keyboardInspect = false;
+            this.activeBucket = Math.floor(fraction * (until - since) / step);
+        },
+        focusBucket: function () {
+            if (this.activeBucket < 0) this.moveBucket(1);
+        },
+        moveBucket: function (direction) {
+            const indexes = [...new Set(this.timeline.buckets.map(bucket => bucket.index))];
+            if (direction < 0) indexes.reverse();
+            const next = this.activeBucket < 0 ? indexes[0] : indexes.find(index => direction * (index - this.activeBucket) > 0);
+            if (next !== undefined) this.activeBucket = next;
+            this.keyboardInspect = true;
+        },
+        zoomAtPointer: function (event) {
+            this.pointAt(event);
+            return this.zoomBucket(this.activeBucket);
+        },
+        zoomBucket: function (index) {
+            if (!this.timeline.buckets.some(bucket => bucket.index === index)) return;
+            const [start, end] = this.bucketRange(index);
+            if (this.timeline.step_ms === 1000 && this.timeline.until_ms - this.timeline.since_ms < 1000) {
+                return this.changeView("records");
+            }
+            this.zoomStack.push({ range: this.range, start: this.start, end: this.end, since: this.since, until: this.until });
+            this.range = "custom";
+            this.start = this.timeInput(start);
+            this.end = this.timeInput(end);
+            return this.resetQuery();
+        },
+        backRange: function () {
+            Object.assign(this, this.zoomStack.pop());
+            return this.resetQuery();
+        },
+    },
+};
+</script>

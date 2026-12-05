@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/0990/gotun/pkg/probehistory"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 const routeQualityWindow = 20
@@ -143,18 +144,20 @@ func (q *routeQualityMonitor) applyRound(results map[string]routeProbeResult, av
 		}
 		if allFailed {
 			s.Status = routeProbeCommon
-			q.recordHistory(s)
-			continue
-		}
-		s.window = append(s.window, r.status != routeProbeNormal)
-		if len(s.window) > routeQualityWindow {
-			s.window = s.window[1:]
-		}
-		s.Samples, s.BadSamples = len(s.window), 0
-		for _, bad := range s.window {
-			if bad {
-				s.BadSamples++
+		} else {
+			s.window = append(s.window, r.status != routeProbeNormal)
+			if len(s.window) > routeQualityWindow {
+				s.window = s.window[1:]
 			}
+			s.Samples, s.BadSamples = len(s.window), 0
+			for _, bad := range s.window {
+				if bad {
+					s.BadSamples++
+				}
+			}
+		}
+		if s.service != nil && !r.skipped {
+			recordRouteProbeMetrics(q.cfg.Name, name, s.Status, r.duration)
 		}
 		q.recordHistory(s)
 	}
@@ -247,6 +250,15 @@ func (q *routeQualityMonitor) run() {
 	}
 }
 
+func (q *routeQualityMonitor) close() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.cancel()
+	labels := prometheus.Labels{"route": q.cfg.Name}
+	routeProbeResults.DeletePartialMatch(labels)
+	routeProbeDuration.DeletePartialMatch(labels)
+}
+
 func (q *routeQualityMonitor) round() {
 	type answer struct {
 		name    string
@@ -257,7 +269,7 @@ func (q *routeQualityMonitor) round() {
 	for _, name := range q.cfg.Members {
 		svc, _ := q.mgr.GetService(name)
 		go func(name string, svc Service) {
-			r := routeProbeResult{status: routeProbeFailed, err: "member 未运行或已禁用", connectivity: "failed"}
+			r := routeProbeResult{status: routeProbeFailed, err: "member 未运行或已禁用", connectivity: "failed", skipped: true}
 			if memberRunning(svc) {
 				r = q.probe(q.ctx, svc.Cfg(), q.cfg.Quality)
 			}

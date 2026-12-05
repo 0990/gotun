@@ -32,7 +32,7 @@ func TestProbeHistoryCapturesBothKindsAndSurvivesRename(t *testing.T) {
 			return routeProbeResult{status: routeProbeSlow, duration: 2500 * time.Millisecond}
 		}
 		q.round()
-		q.cancel()
+		q.close()
 		q.round() // 关闭后的旧探测不应写入。
 	}
 	if err := m.history.Flush(context.Background()); err != nil {
@@ -74,7 +74,7 @@ func TestCommonFailureIsRecordedWithoutPollutingWindow(t *testing.T) {
 		m.services[name] = svc
 	}
 	q := newRouteQualityMonitor(RouteConfig{UUID: "r-id", Name: "入口", Members: []string{"a", "b"}}, m, &routeSwitchLog{})
-	defer q.cancel()
+	defer q.close()
 	q.probe = func(context.Context, Config, RouteQualityConfig) routeProbeResult {
 		return routeProbeResult{status: routeProbeFailed, connectivity: "ok", err: "下载失败", duration: time.Second}
 	}
