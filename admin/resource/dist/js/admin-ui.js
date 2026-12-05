@@ -29,7 +29,7 @@
         "g-page-heading": {
             props: ["title", "subtitle", "eyebrow", "unit"],
             template:
-                '<div class="g-page-heading"><div><div class="g-eyebrow">{{eyebrow}}</div><h1>{{title}}</h1><p>{{subtitle}}</p></div><div class="g-actions"><slot></slot><button class="g-btn primary" @click="$emit(\'create\')"><g-icon name="plus"></g-icon>新建{{unit}}</button></div></div>',
+                '<div class="g-page-heading"><div><div v-if="eyebrow" class="g-eyebrow">{{eyebrow}}</div><h1>{{title}}</h1><p v-if="subtitle">{{subtitle}}</p></div><div class="g-actions"><slot></slot><button class="g-btn primary" @click="$emit(\'create\')"><g-icon name="plus"></g-icon>新建{{unit}}</button></div></div>',
         },
         "g-summary": {
             props: ["rows", "unit", "loading"],
@@ -43,8 +43,21 @@
         },
         "g-list-toolbar": {
             props: ["value", "filter", "counts"],
-            template:
-                '<div class="g-toolbar"><label class="g-search"><g-icon name="search"></g-icon><input type="search" :value="value" @input="$emit(\'input\', $event.target.value)" placeholder="搜索本页名称、协议或地址…" aria-label="搜索当前页" autocomplete="off"></label><div class="g-toolbar-right"><div class="g-segmented" role="group" aria-label="状态筛选"><button v-for="f in [{id:\'all\',text:\'全部\'},{id:\'running\',text:\'运行中\'},{id:\'off\',text:\'已停用\'}]" :key="f.id" :class="{active: filter === f.id}" :aria-pressed="filter === f.id ? \'true\' : \'false\'" @click="$emit(\'update:filter\',f.id)">{{f.text}} <small>{{counts[f.id]}}</small></button></div><slot></slot></div></div>',
+            template: `
+                <div class="g-toolbar">
+                    <label class="g-search"><g-icon name="search"></g-icon>
+                        <input type="search" :value="value" @input="$emit('input', $event.target.value)" placeholder="搜索本页名称、协议或地址…" aria-label="搜索当前页" autocomplete="off">
+                    </label>
+                    <slot name="legend"></slot>
+                    <div class="g-toolbar-right">
+                        <div class="g-segmented" role="group" aria-label="状态筛选">
+                            <button v-for="f in [{id:'all',text:'全部'},{id:'running',text:'运行中'},{id:'off',text:'已停用'}]"
+                                :key="f.id" :class="{active: filter === f.id}" :aria-pressed="filter === f.id ? 'true' : 'false'"
+                                @click="$emit('update:filter',f.id)">{{f.text}} <small>{{counts[f.id]}}</small></button>
+                        </div>
+                        <div v-if="$slots.default" class="g-toolbar-actions"><slot></slot></div>
+                    </div>
+                </div>`,
         },
         "g-list-feedback": {
             props: ["loading", "error", "empty"],
@@ -57,21 +70,34 @@
                 '<div class="g-list-footer"><span>本页显示 {{visible}} 条 · 共 {{total}} 条</span><i-page v-if="total > 0" :total="total" :page-size="size || 20" :current="Number(page) || 1" simple @on-change="$emit(\'change\',$event)"></i-page></div>',
         },
         "g-probe-legend": {
-            props: { loaded: Boolean, failed: Boolean },
             data: function () {
-                return { statuses: [["normal", "正常"], ["slow", "慢"], ["failed", "失败"], ["common_failure", "共同失败"], ["empty", "无记录"]] };
+                return {
+                    visible: false,
+                    statuses: [["normal", "正常"], ["slow", "慢"], ["failed", "失败"], ["common_failure", "共同失败"], ["empty", "无记录"]],
+                };
             },
             template: `
-                <div class="g-probe-key">
-                    <strong>最近 10 分钟 · 北京时间</strong>
-                    <ul aria-label="探测状态图例">
-                        <li v-for="[id, label] in statuses" :key="id"><i class="g-probe-swatch" :class="'g-probe-color-' + id"></i>{{ label }}</li>
-                    </ul>
-                    <span class="g-probe-tap-hint">点按时间格查看详情</span>
-                    <span v-if="failed" role="status" class="g-probe-error">
-                        {{ loaded ? '探测图更新失败，显示上次结果' : '探测图加载失败' }}
-                        <button class="g-btn-link" @click="$emit('retry')">重试探测图</button>
-                    </span>
+                <div class="g-toolbar-legend">
+                    <button type="button" class="g-tools-button g-probe-key-button" title="探测图例" aria-label="探测图例" aria-haspopup="dialog" @click="visible = true">
+                        <g-icon name="info"></g-icon><span>探测图例</span>
+                    </button>
+                    <i-modal v-model="visible" title="探测图例" :width="420" class-name="g-dialog" footer-hide>
+                        <div class="g-probe-key">
+                            <strong>最近 10 分钟 · 北京时间 · 每格 10 秒</strong>
+                            <ul aria-label="探测状态图例">
+                                <li v-for="[id, label] in statuses" :key="id"><i class="g-probe-swatch" :class="'g-probe-color-' + id"></i>{{ label }}</li>
+                            </ul>
+                            <p>点按时间格或使用方向键查看该时段的探测详情。</p>
+                        </div>
+                    </i-modal>
+                </div>`,
+        },
+        "g-probe-feedback": {
+            props: { loaded: Boolean },
+            template: `
+                <div role="status" class="g-probe-error">
+                    {{ loaded ? '探测图更新失败，显示上次结果' : '探测图加载失败' }}
+                    <button class="g-btn-link" @click="$emit('retry')">重试探测图</button>
                 </div>`,
         },
     };

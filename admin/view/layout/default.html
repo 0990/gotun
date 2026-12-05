@@ -1,5 +1,5 @@
 <template>
-    <div class="g-app-shell">
+    <div class="g-app-shell" :class="{ 'g-compact-shell': compactList }">
         <aside class="g-rail">
             <a href="#/tunnel/list" class="g-brand"
                 ><span class="g-brand-mark"><g-icon name="tunnel"></g-icon></span><span
@@ -26,26 +26,19 @@
                 <div class="g-server">
                     <strong><span class="g-dot"></span>当前实例</strong>{{ instanceHost }}
                 </div>
-                轻量连接，自由通达。
+                <g-session-account v-if="compactList" :username="sessionUsername" @logout="invokeLogout"></g-session-account>
+                <template v-else>轻量连接，自由通达。</template>
             </div>
         </aside>
         <div class="g-workspace">
             <header class="g-topbar">
-                <div class="g-crumb">
+                <div v-if="!compactList" class="g-crumb">
                     <span>工作空间</span><span>/</span><strong>{{ activeTitle }}</strong>
                 </div>
                 <a href="#/tunnel/list" class="g-brand g-mobile-brand"
                     ><span class="g-brand-mark"><g-icon name="tunnel"></g-icon></span>gotun</a
                 >
-                <div class="g-account">
-                    <span class="g-avatar" :title="sessionUsername">{{
-                        (sessionUsername || "G").slice(0, 1).toUpperCase()
-                    }}</span
-                    ><span class="g-account-name">{{ sessionUsername }}</span
-                    ><button class="g-icon-btn" @click="invokeLogout" aria-label="退出登录" title="退出登录">
-                        <g-icon name="logout"></g-icon>
-                    </button>
-                </div>
+                <g-session-account :username="sessionUsername" @logout="invokeLogout"></g-session-account>
             </header>
             <main class="g-main"><router-view></router-view></main>
         </div>
@@ -272,6 +265,20 @@
 
 module.exports = {
     mixins: [window.GotunUI.base],
+    components: {
+        "g-session-account": {
+            components: { "g-icon": window.GotunUI.components["g-icon"] },
+            props: { username: String },
+            template: `
+                <div class="g-account">
+                    <span class="g-avatar" :title="username">{{ (username || "G").slice(0, 1).toUpperCase() }}</span>
+                    <span class="g-account-name" :title="username">{{ username }}</span>
+                    <button class="g-icon-btn" @click="$emit('logout')" aria-label="退出登录" title="退出登录">
+                        <g-icon name="logout"></g-icon>
+                    </button>
+                </div>`,
+        },
+    },
     data: function () {
         return {
             sessionUsername: "",
@@ -330,6 +337,9 @@ module.exports = {
         };
     },
     computed: {
+        compactList: function () {
+            return this.$route.name === "tunnel_list" || this.$route.name === "route_input_list";
+        },
         activeMenu: function () {
             const name = this.$route.name || "";
             return name.indexOf("tunnel_") === 0 ? "tunnel_list" : name;

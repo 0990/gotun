@@ -2,19 +2,17 @@
     <div>
         <g-page-heading
             title="智能路由 · 入口"
-            subtitle="统一入口，透明转发到可用隧道。"
-            eyebrow="SMART ROUTING / INPUT"
             unit="入口"
             @create="invokeCreate"
         ></g-page-heading>
-        <g-summary :rows="main_data" unit="入口" :loading="listLoading" @refresh="refreshProbeList"></g-summary>
-        <p class="g-route-hint">入口透明转发到成员的 input 监听地址；所有成员必须使用相同的 input 协议。<button class="g-btn-link g-route-policy-link" @click="policyModal = true">切换规则</button></p>
+        <g-list-toolbar v-model="searchText" :filter.sync="statusFilter" :counts="listCounts">
+            <g-probe-legend slot="legend"></g-probe-legend>
+            <button class="g-tools-button" @click="policyModal = true" aria-haspopup="dialog">切换规则</button>
+            <button class="g-tools-button g-toolbar-refresh" @click="refreshProbeList" :disabled="listLoading" aria-label="刷新列表" title="刷新列表">
+                <g-icon name="refresh"></g-icon>
+            </button>
+        </g-list-toolbar>
         <section class="g-panel" aria-label="智能路由 · 入口列表">
-            <g-list-toolbar v-model="searchText" :filter.sync="statusFilter" :counts="listCounts"
-                ><button class="g-tools-button" @click="refreshProbeList">
-                    <g-icon name="refresh"></g-icon>刷新
-                </button></g-list-toolbar
-            >
             <g-list-feedback
                 :loading="listLoading && !main_data.length"
                 :error="listError"
@@ -22,7 +20,7 @@
                 @retry="tableData"
             ></g-list-feedback>
             <template v-if="!listError && filteredRows.length">
-                <g-probe-legend :loaded="!!probeOverview" :failed="probeOverviewError" @retry="loadProbeOverview"></g-probe-legend>
+                <g-probe-feedback v-if="probeOverviewError" :loaded="!!probeOverview" @retry="loadProbeOverview"></g-probe-feedback>
                 <table class="g-desktop-table g-route-input-table">
                     <colgroup>
                         <col class="g-route-input-name-col" />
@@ -38,7 +36,7 @@
                             <th>运行状态</th>
                             <th>监听地址</th>
                             <th>成员 / 线路状态</th>
-                            <th class="g-probe-status-cell">探测质量</th>
+                            <th class="g-probe-status-cell">探测质量 <span class="g-probe-window">近 10 分钟</span></th>
                             <th>操作</th>
                         </tr>
                     </thead>
@@ -140,7 +138,8 @@
                                 :members="row.members" :preferred="row.preferred_member" :disabled="row.disabled"
                                 :full-path="row.probe_mode !== 'legacy_frame'" :unavailable="probeOverviewError" @switch-log="invokeSwitchLog(row)"></g-probe-overview>
                         </div>
-                        <div class="g-card-members">
+                        <details class="g-card-members">
+                            <summary>成员（{{ (row.members || []).length }}）</summary>
                             <div v-for="(name, index) in row.members" :key="index" class="g-member g-member-probe g-route-input-member">
                                 <span class="g-priority">{{ index + 1 }}</span>
                                 <span class="g-member-name" :title="name">{{ name }}</span>
@@ -148,7 +147,7 @@
                                 <div v-if="row.member_quality" class="g-route-member-quality" :title="qualityText(row, name, true)">{{ qualityText(row, name) }}</div>
                                 <div v-else class="g-route-member-quality">{{ memberStatus(row, name) }} <span v-if="(row.member_no_health || []).includes(name)" class="g-danger">无健康数据</span></div>
                             </div>
-                        </div>
+                        </details>
                         <div v-for="warning in row.probe_warnings" :key="warning" class="g-form-note g-danger">{{ warning }}</div>
                         <div class="g-card-bottom">
                             <span class="g-subtext">{{ policyLabel(row) }}</span>
@@ -190,6 +189,7 @@
         <g-probe-history :target="historyTarget" @close="historyTarget = null"></g-probe-history>
         <i-modal v-model="policyModal" title="切换规则" :width="580" class-name="g-dialog" footer-hide>
             <div class="g-route-policy-rules">
+                <p>入口透明转发到成员的 input 监听地址。所有成员必须使用相同的 input 协议。</p>
                 <p>两种策略共用完整链路探测。默认现用线路连续失败 2 次且备用连续正常 2 次时立即转移，常规切换冷却 60 秒。这三项可按入口设置。</p>
                 <dl>
                     <dt>优先级故障转移</dt>

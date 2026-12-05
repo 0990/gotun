@@ -74,8 +74,6 @@
     <div>
         <g-page-heading
             title="隧道管理"
-            subtitle="连接每一端，让转发井然有序。"
-            eyebrow="TUNNELS"
             unit="隧道"
             @create="invokeCreate"
             ><button class="g-btn g-desktop-action" @click="$refs.importFile.click()">
@@ -91,12 +89,13 @@
             accept=".tun"
             @change="invokeImport"
         />
-        <g-summary :rows="main_data" unit="隧道" :loading="listLoading" @refresh="refreshProbeList"></g-summary>
+        <g-list-toolbar v-model="searchText" :filter.sync="statusFilter" :counts="listCounts">
+            <g-probe-legend slot="legend"></g-probe-legend>
+            <button class="g-tools-button" @click="toolsModal = true" aria-haspopup="dialog">
+                <g-icon name="activity"></g-icon>检测工具
+            </button>
+        </g-list-toolbar>
         <section class="g-panel" aria-label="隧道列表">
-            <g-list-toolbar v-model="searchText" :filter.sync="statusFilter" :counts="listCounts"
-                ><button class="g-tools-button" @click="toolsModal = true">
-                    <g-icon name="activity"></g-icon>检测工具<g-icon name="down"></g-icon></button
-            ></g-list-toolbar>
             <g-list-feedback
                 :loading="listLoading && !main_data.length"
                 :error="listError"
@@ -104,7 +103,7 @@
                 @retry="tableData"
             ></g-list-feedback>
             <template v-if="!listError && filteredRows.length">
-                <g-probe-legend :loaded="!!probeOverview" :failed="probeOverviewError" @retry="loadProbeOverview"></g-probe-legend>
+                <g-probe-feedback v-if="probeOverviewError" :loaded="!!probeOverview" @retry="loadProbeOverview"></g-probe-feedback>
                 <table class="g-desktop-table g-tunnel-table">
                     <colgroup>
                         <col class="g-tunnel-name-col" />
@@ -118,7 +117,7 @@
                         <tr>
                             <th>隧道名称</th>
                             <th>运行状态</th>
-                            <th class="g-probe-status-cell">探测状态</th>
+                            <th class="g-probe-status-cell">探测状态 <span class="g-probe-window">近 10 分钟</span></th>
                             <th>监听入口</th>
                             <th>转发出口</th>
                             <th>启用</th>

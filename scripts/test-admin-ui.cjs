@@ -371,6 +371,7 @@ async function main() {
         const entryChart = page.locator(".g-route-input-table tbody tr").first().locator(".g-probe-overview");
         const selectionTrack = entryChart.locator(".g-probe-selection");
         await selectionTrack.waitFor();
+        assert.ok((await page.locator(".g-route-input-table tbody tr").first().boundingBox()).y < 180, "桌面首条入口应出现在顶部 180px 内");
         assert.equal(await entryChart.locator(".g-route-probe-current > strong").textContent(), backupMemberName);
         assert.equal(await selectionTrack.locator(".g-probe-member-band").count(), 2);
         assert.equal(await entryChart.locator(".g-probe-switch-marker").count(), 3, "切换竖线应在三条图对齐");
@@ -389,6 +390,7 @@ async function main() {
         await modal().getByText(routeSwitchReason, { exact: true }).waitFor();
         await closeProbe();
         await page.getByRole("button", { name: "切换规则", exact: true }).click();
+        await modal().getByText(/所有成员必须使用相同的 input 协议/).waitFor();
         await modal().getByText("质量优先", { exact: true }).waitFor();
         await closeProbe();
         await page.getByRole("button", { name: "查看探测 · auto_input · " + primaryMemberName }).click();
@@ -402,7 +404,13 @@ async function main() {
         assert.equal(historyReads.at(-1).route_uuid, "input");
         await closeProbe();
         await page.setViewportSize({ width: 390, height: 844 });
-        const legacyChart = page.locator(".g-cards .g-card").filter({ has: page.locator(".g-name", { hasText: "auto_legacy" }) }).locator(".g-probe-overview");
+        assert.ok((await page.locator(".g-card").first().boundingBox()).y < 215, "手机首条入口应出现在顶部 215px 内");
+        await page.getByRole("button", { name: "探测图例", exact: true }).click();
+        await modal().getByText("最近 10 分钟 · 北京时间 · 每格 10 秒", { exact: true }).waitFor();
+        assert.equal(await modal().locator(".g-probe-key li").count(), 5);
+        await closeProbe();
+        const legacyCard = page.locator(".g-card").filter({ has: page.getByRole("button", { name: "auto_legacy", exact: true }) });
+        const legacyChart = legacyCard.locator(".g-probe-overview");
         await legacyChart.getByText("暂无首选记录", { exact: true }).waitFor();
         await legacyChart.getByText("旧版单跳入口", { exact: true }).waitFor();
         await overflow();
@@ -423,14 +431,19 @@ async function main() {
         } finally {
             await touch.close();
         }
-        await page.getByRole("button", { name: "查看探测 · auto_priority · " + primaryMemberName }).click();
+        const priorityCard = page.locator(".g-card").filter({ has: page.getByRole("button", { name: "auto_priority", exact: true }) });
+        const priorityHistory = priorityCard.getByRole("button", { name: "查看探测 · auto_priority · " + primaryMemberName });
+        assert.equal(await priorityHistory.isVisible(), false);
+        await priorityCard.locator("summary").click();
+        await priorityHistory.click();
         await modal().getByText("auto_priority · 完整链路探测", { exact: true }).waitFor();
         await modal().getByText("13 次探测", { exact: true }).waitFor();
         assert.equal(historyReads.at(-1).route_uuid, "priority");
         await overflow();
         await screenshot("mobile-route-history");
         await closeProbe();
-        await page.getByRole("button", { name: "查看探测 · auto_legacy · " + backupMemberName }).click();
+        await legacyCard.locator("summary").click();
+        await legacyCard.getByRole("button", { name: "查看探测 · auto_legacy · " + backupMemberName }).click();
         await modal().getByText("auto_legacy · 隧道帧探测", { exact: true }).waitFor();
         await modal().getByText("此范围内暂无探测记录", { exact: true }).waitFor();
         assert.equal(historyReads.at(-1).member, backupMemberName);
@@ -438,7 +451,10 @@ async function main() {
         await page.setViewportSize({ width: 1440, height: 1050 });
         await goto("tunnel");
         await page.locator(".g-desktop-table tbody tr").first().waitFor();
-        assert.equal(await page.locator(".g-summary>div").nth(1).locator("strong").textContent(), "1");
+        const runningFilter = page.getByRole("button", { name: "运行中 1", exact: true });
+        assert.equal(await runningFilter.getAttribute("aria-pressed"), "true");
+        assert.ok((await page.locator(".g-desktop-table tbody tr").first().boundingBox()).y < 180, "桌面首条隧道应出现在顶部 180px 内");
+        assert.equal(await page.getByRole("button", { name: "退出登录", exact: true }).count(), 1);
         assert.equal(await page.locator(".g-desktop-table tbody tr").count(), 1, "隧道管理默认仅显示运行中");
         assert.equal(await page.getByRole("columnheader", { name: "延迟 / 丢包" }).count(), 0);
         assert.equal(await page.getByRole("columnheader", { name: "探测状态" }).count(), 1);
@@ -457,7 +473,9 @@ async function main() {
         await overview.locator(".g-probe-tooltip").getByText("慢 1 次", { exact: true }).waitFor();
         await frameTrack.press("Escape");
         failOverview = true;
-        await page.getByRole("button", { name: "刷新列表", exact: true }).click();
+        await page.getByRole("button", { name: "检测工具", exact: true }).click();
+        await modal().getByRole("button", { name: "刷新列表", exact: true }).click();
+        await closeProbe();
         await page.getByText("探测图更新失败，显示上次结果", { exact: false }).waitFor();
         assert.ok(await routeTrack.isVisible());
         failOverview = false;
@@ -482,6 +500,7 @@ async function main() {
         await modal().getByText("56 次探测", { exact: true }).waitFor();
         await screenshot("desktop-history-timeline");
         await page.setViewportSize({ width: 390, height: 844 });
+        assert.ok((await page.locator(".g-card").first().boundingBox()).y < 215, "手机首条隧道应出现在顶部 215px 内");
         await overflow();
         await screenshot("mobile-history-timeline");
         await page.setViewportSize({ width: 1440, height: 1050 });
