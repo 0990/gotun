@@ -75,6 +75,10 @@
                                 <g-probe-overview selection :name="row.name" :overview="probeOverview" :series="entryProbes(row)"
                                     :members="row.members" :preferred="row.preferred_member" :disabled="row.disabled"
                                     :full-path="row.probe_mode !== 'legacy_frame'" :unavailable="probeOverviewError" @switch-log="invokeSwitchLog(row)"></g-probe-overview>
+                                <div class="g-entry-records">
+                                    <button class="g-btn-link" @click="invokeAdvice(row)" aria-haspopup="dialog">选路建议</button>
+                                    <button class="g-btn-link" @click="invokeSwitchLog(row)" aria-haspopup="dialog">切换记录</button>
+                                </div>
                             </td>
                             <td>
                                 <div class="g-row-actions">
@@ -117,10 +121,11 @@
                             </div>
                         </details>
                         <div v-for="warning in row.probe_warnings" :key="warning" class="g-form-note g-danger">{{ warning }}</div>
-                        <div class="g-card-bottom">
+                        <div class="g-card-bottom g-entry-bottom">
                             <span class="g-subtext">{{ policyLabel(row) }}</span>
                             <div class="g-card-buttons">
-                                <button class="g-btn-link" @click="invokeSwitchLog(row)">记录</button
+                                <button class="g-btn-link" @click="invokeAdvice(row)" aria-haspopup="dialog">选路建议</button>
+                                <button class="g-btn-link" @click="invokeSwitchLog(row)" aria-haspopup="dialog">切换记录</button
                                 ><button class="g-btn-link" @click="invokeEdit(row)">编辑</button>
                                 <g-row-menu :row="row" unit="入口" @action="invokeRowAction"></g-row-menu>
                             </div>
@@ -145,7 +150,7 @@
                     <dt>优先级故障转移</dt>
                     <dd>按成员顺序选路。高优先级线路达到连续正常次数，且切换冷却结束时回切。</dd>
                     <dt>链路评估</dt>
-                    <dd>观察只记录建议。自动模式在样本充足时按链路代价切换。可单独评估新 UDP 会话，详见「隧道管理 → 质量对比」中的选路评估。</dd>
+                    <dd>观察只记录建议。自动模式在样本充足时按链路代价切换。点入口的「选路建议」查看 TCP 和 UDP 的评估依据，点「切换记录」查看实际首选变化。</dd>
                     <dt>质量优先</dt>
                     <dd>双方收满 20 次有效探测后，备用的慢或失败至少少 3 次、连续失败数为 0，且切换冷却结束时切换。质量持平时维持当前首选。</dd>
                 </dl>
@@ -195,7 +200,8 @@
                         <i-option value="auto">自动 · 参与切换</i-option>
                     </i-select>
                     <label v-if="editModalData.quality.link_mode !== 'off'"><input type="checkbox" v-model="editModalData.quality.independent_udp"> 独立评估 UDP 新会话</label>
-                    <div class="g-form-note">观察时保留原 HTTPS 选路。自动模式按近 5 分钟失败、卡顿、P95 与业务结果择优。<a href="/link-guide.html#policy" target="_blank" rel="noopener">查看规则</a></div>
+                    <div class="g-form-note">观察时保留原 HTTPS 选路。保存后在入口列表点「选路建议」查看评估记录。<a href="/link-guide.html#policy" target="_blank" rel="noopener">查看规则</a></div>
+                    <button v-if="editModalData.uuid && editModalData.quality.link_mode !== 'off'" type="button" class="g-btn-link" @click="invokeAdvice(editModalData)">查看已记录的选路建议</button>
                 </i-form-item>
                 <fieldset class="g-route-thresholds">
                     <legend>切换阈值</legend>
@@ -262,6 +268,7 @@
         </i-modal>
 
         <g-switch-log ref="switchLog" :endpoint="$options.endpoint" :show-reason="true" @error="showError"></g-switch-log>
+        <g-route-advice :target="adviceTarget" @close="adviceTarget=null"></g-route-advice>
     </div>
 </template>
 <script type="text/javascript">
@@ -270,12 +277,14 @@ module.exports = {
     mixins: [window.GotunUI.routeList, window.GotunUI.probeOverview],
     probeOverviewEndpoint: "/api/route_input/probe_overview",
     components: {
+        "g-route-advice": httpVueLoader("/render?path=/shared/route_advice"),
         "g-probe-history": httpVueLoader("/render?path=/shared/probe_history"),
         "g-probe-overview": httpVueLoader("/render?path=/shared/probe_overview"),
     },
     data: function () {
         return {
             historyTarget: null,
+            adviceTarget: null,
             policyModal: false,
             editModalData: { uuid: "", name: "", listen: "", members: [], disabled: false, policy: "quality", quality: {} },
             thresholdFields: [
@@ -297,6 +306,10 @@ module.exports = {
         },
     },
     methods: {
+        invokeAdvice(row) {
+            // 从编辑弹窗打开时只读取已保存的入口，保留尚未提交的表单。
+            this.adviceTarget = this.main_data.find(item => item.uuid === row.uuid) || row;
+        },
         entryProbes: function (row) {
             return this.probeOverview && this.probeOverview.entries[row.uuid];
         },

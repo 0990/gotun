@@ -1,0 +1,145 @@
+<template>
+    <i-modal v-model="visible" :title="'选路建议 · ' + (target ? target.name : '')" :width="690"
+        class-name="g-dialog g-advice-dialog" footer-hide @on-visible-change="onVisibility">
+        <div class="advice-controls">
+            <div class="g-segmented" role="group" aria-label="协议筛选">
+                <button v-for="item in protocols" :key="item" type="button" :class="{active:protocol===item}"
+                    :aria-pressed="protocol===item ? 'true' : 'false'" @click="protocol=item; page=1">{{ item }}</button>
+            </div>
+            <button type="button" class="g-btn" :disabled="loading" @click="load">刷新</button>
+        </div>
+        <p class="advice-note">{{ modeNote }}</p>
+        <div class="advice-controls advice-count">
+            <label><input type="checkbox" v-model="changesOnly" @change="page=1"> 只看建议换线</label>
+            <span>共 {{ filtered.length }} 条 · 北京时间</span>
+        </div>
+        <div v-if="loading" class="advice-empty" role="status">正在读取选路建议…</div>
+        <div v-else-if="error" class="advice-empty" role="alert">{{ error }} <button class="g-btn-link" @click="load">重试</button></div>
+        <div v-else-if="!filtered.length" class="advice-empty">{{ emptyNote }}</div>
+        <template v-else>
+            <div class="advice-items" ref="items">
+                <article class="advice-item" v-for="(entry,index) in displayed" :key="page + '-' + index + '-' + entry.at + entry.series">
+                    <div class="advice-head">
+                        <strong>{{ entry.series.toUpperCase() }}</strong>
+                        <span class="advice-tag" :class="{adopted:entry.data.applied}">{{ action(entry.data) }}</span>
+                        <time>{{ clock(entry.at) }}</time>
+                    </div>
+                    <div class="advice-path"><span>当时线路</span><b>{{ entry.data.from || '无' }}</b>
+                        <span>{{ changed(entry) ? '建议改用' : '评估结果' }}</span>
+                        <b class="advice-choice">{{ changed(entry) ? entry.data.to : (entry.data.from ? '维持原线路' : '暂无可选线路') }}</b>
+                    </div>
+                    <p class="advice-reason">{{ entry.data.reason }}</p>
+                    <details v-if="Object.keys(entry.data.scores || {}).length">
+                        <summary>各线路代价 · 越低越好</summary>
+                        <div v-for="(s,name) in entry.data.scores" :key="name" class="advice-score">
+                            <b>{{ name }} · {{ s.cost.toFixed(1) }} 分</b>
+                            <div>失败 {{ s.failed }}/{{ s.count }} · 卡顿 {{ s.stalls }} 次 · P95 {{ s.count > s.failed ? s.p95 + ' ms' : '—' }}
+                                <span v-if="s.http_count"> · HTTPS 不良 {{ s.bad_http || 0 }}/{{ s.http_count }}</span></div>
+                        </div>
+                    </details>
+                </article>
+            </div>
+            <div v-if="pages>1" class="advice-pages">
+                <button class="g-btn-link" :disabled="page===1" @click="turn(-1)">上一页</button>
+                <span>{{ page }} / {{ pages }}</span>
+                <button class="g-btn-link" :disabled="page===pages" @click="turn(1)">下一页</button>
+            </div>
+        </template>
+        <div class="advice-foot">最近 30 天内最新 100 条评估。实际首选变化请看「切换记录」。</div>
+    </i-modal>
+</template>
+<script>
+module.exports = {
+    props: {target:Object},
+    data(){
+        return {visible:false, loading:false, error:"", records:[], protocols:["全部","TCP","UDP"],
+            protocol:"全部", changesOnly:false, page:1, pageSize:10, requestID:0};
+    },
+    watch:{
+        target:{immediate:true,handler(row){
+            if(!row)return;
+            this.records=[];this.protocol="全部";this.changesOnly=false;
+            this.visible=true;this.load();
+        }},
+    },
+    computed:{
+        modeNote(){
+            if(!this.target)return "";
+            if(this.target.disabled) return "入口已停用，仅显示此前的评估。";
+            if(this.target.policy!=="quality") return "当前使用优先级策略。只有质量优先入口开启链路评估后才会产生新建议。";
+            const mode=(this.target.quality||{}).link_mode;
+            if(mode==="observe") return "观察模式只记录建议。实际选路仍由原 HTTPS 策略决定。";
+            if(mode==="auto") return "自动模式会在满足条件时采纳建议，只影响新连接或新会话。";
+            return "链路评估已关闭。在编辑入口中选择「观察」或「自动」后保存，即可记录建议。";
+        },
+        filtered(){
+            return this.records.filter(e=>(this.protocol==="全部" || e.series.toUpperCase()===this.protocol)
+                && (!this.changesOnly || this.changed(e)));
+        },
+        displayed(){return this.filtered.slice((this.page-1)*this.pageSize,this.page*this.pageSize);},
+        pages(){return Math.ceil(this.filtered.length/this.pageSize);},
+        emptyNote(){
+            if(!this.target)return "";
+            if(this.protocol==="UDP" && !(this.target.quality||{}).independent_udp) return "没有符合条件的建议。当前未开启「独立评估 UDP 新会话」。";
+            if(this.changesOnly) return "没有符合条件的换线建议。";
+            return "暂无符合条件的评估记录。";
+        },
+    },
+    methods:{
+        clock(ms){return new Date(ms+28800000).toISOString().slice(5,19).replace("T"," ");},
+        changed(e){return !!e.data.to && e.data.from!==e.data.to;},
+        action(d){return d.applied ? "已采纳" : d.mode==="observe" ? "仅观察" : "未切换";},
+        turn(delta){
+            this.page+=delta;
+            this.$refs.items.scrollTop=0;
+        },
+        onVisibility(open){
+            if(!open){this.requestID++;this.$emit("close");}
+        },
+        async load(){
+            const id=++this.requestID;
+            this.loading=true;this.error="";this.page=1;
+            try{
+                const {data}=await this.axios.get("/api/link/decisions",{params:{uuid:this.target.uuid},timeout:10000});
+                if(id!==this.requestID)return;
+                if(data.code!==200)throw new Error(data.msg || "读取选路建议失败");
+                // 同一接口还返回实际 TCP 切换，建议列表只展示评估轮次。
+                this.records=(data.data||[]).filter(e=>e.step===-1);
+            }catch(e){
+                if(id===this.requestID){this.records=[];this.error=e.message || "读取选路建议失败";}
+            }finally{
+                if(id===this.requestID)this.loading=false;
+            }
+        },
+    },
+    beforeDestroy(){this.requestID++;},
+};
+</script>
+<style>
+.g-advice-dialog .ivu-modal-body{font-size:13px;color:#213f38}
+.g-advice-dialog .ivu-modal-header-inner{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:24px}
+.advice-controls,.advice-head,.advice-pages{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.advice-controls{justify-content:space-between}
+.advice-controls .g-btn{min-height:34px;padding:0 12px}
+.advice-note,.advice-reason,.advice-foot,.advice-count,.advice-head time,.advice-score{font-size:12px;color:#50675f;line-height:1.65}
+.advice-note{margin:12px 0;padding:9px 12px;background:#eef7f2;border-radius:8px}
+.advice-count{margin:6px 0 10px}.advice-count input{accent-color:#116549;vertical-align:middle}
+.advice-items{max-height:51vh;max-height:51dvh;overflow-y:auto;overscroll-behavior:contain;padding-right:3px}
+.advice-item{padding:13px;border:1px solid #dce7e0;border-radius:9px;overflow-wrap:anywhere}
+.advice-item+.advice-item{margin-top:10px}
+.advice-head time{margin-left:auto;font-variant-numeric:tabular-nums}
+.advice-tag{font-size:12px;color:#355875;background:#eef4fa;padding:2px 7px;border-radius:5px}
+.advice-tag.adopted{color:#086049;background:#e2f5eb}
+.advice-path{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin:10px 0 7px;line-height:1.5}
+.advice-path span{color:#576c64}.advice-choice,.advice-item summary{color:#086349}
+.advice-item summary{cursor:pointer;font-size:12px;padding:6px 0 0}
+.advice-score{padding-top:7px}.advice-score b{color:#28473c}
+.advice-pages{justify-content:center;gap:18px;margin-top:8px}
+.advice-pages button:disabled{color:#788780;cursor:default}
+.advice-foot{margin-top:10px}.advice-empty{padding:25px 8px;text-align:center}
+@media (max-width:600px){
+.g-advice-dialog .ivu-modal-body{padding:14px 14px calc(14px + env(safe-area-inset-bottom))}
+.advice-items{max-height:46vh;max-height:46dvh}
+.advice-item{padding:10px}.advice-head{gap:5px}.advice-item summary{padding-top:9px}
+}
+</style>

@@ -993,6 +993,11 @@ a:focus-visible {
 .g-route-input-table .g-row-actions { flex-wrap: wrap; gap: 6px; }
 .g-route-input-table .g-row-actions .g-btn-link { white-space: nowrap; }
 .g-route-input-table .g-more { width: 26px; }
+.g-entry-records { display: flex; justify-content: flex-end; gap: 16px; flex-wrap: wrap; margin-top: 4px; }
+.g-entry-records .g-btn-link { min-height: 28px; padding-block: 2px; font-size: 12px; }
+.g-card .g-entry-bottom { flex-wrap: wrap; gap: 2px 10px; }
+.g-entry-bottom .g-card-buttons { margin-left: auto; flex-wrap: wrap; gap: 0 12px; }
+.g-entry-bottom .g-card-buttons .g-btn-link { white-space: nowrap; min-height: 36px; }
 .g-desktop-table .g-probe-status-cell {
     background: #f9fbfa;
     border-inline: 1px solid #e5ece8;

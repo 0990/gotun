@@ -89,6 +89,10 @@ records.route_input.push({
     ...routeFixture("legacy"), listen: "127.0.0.1:1089", policy: "priority", probe_mode: "legacy_frame",
     probe_warnings: ["legacy_tcp：完整链路探测要求 member 的 input 为 socks5x"],
 });
+records.route_input[0].quality.link_mode = "observe";
+records.route_input[0].quality.independent_udp = true;
+let failAdvice = false;
+const adviceReads = [];
 let failSave = false,
     failList = false,
     failToggle = false,
@@ -150,6 +154,23 @@ const server = http.createServer(async (req, res) => {
                 return;
             }
             const [, , kind, action] = url.pathname.split("/");
+            if (url.pathname === "/api/link/decisions") {
+                const id = url.searchParams.get("uuid");
+                adviceReads.push(id);
+                if (failAdvice) return json(res, {code:500,msg:"建议读取失败测试"});
+                if (id !== "input") return json(res, {code:200,data:[]});
+                const data = Array.from({length:14}, (_, i)=>({
+                    series:i%2 ? "udp" : "tcp", step:-1, at:overviewStart+600000-i*30000,
+                    data:{mode:i===2?"auto":"observe", applied:i===2, from:primaryMemberName,
+                        to:i===1?primaryMemberName:backupMemberName,
+                        reason:i===1 ? "切换冷却中" : "链路质量改善 23.4 → 10.6 分，失败 0 → 0 次，卡顿 7 → 2 次",
+                        scores:{[primaryMemberName]:{cost:23.4,failed:0,count:599,stalls:7,p95:418},
+                            [backupMemberName]:{cost:10.6,failed:0,count:600,stalls:2,p95:98}}
+                    }
+                }));
+                data.unshift({series:"tcp",step:-2,at:overviewStart+600000,data:{reason:"模拟真实切换"}});
+                return json(res,{code:200,data});
+            }
             if (action === "list") {
                 if (failList) return json(res, { code: 500, msg: "列表加载失败测试" });
                 return json(res, {
@@ -271,7 +292,7 @@ const server = http.createServer(async (req, res) => {
             const component = url.searchParams.get("path");
             assert.match(
                 component,
-                /^\/(layout\/default|shared\/(probe_history|probe_overview|tunnel_form)|tunnel\/(list|create|edit)|route_(input|output)\/list|service\/list)$/,
+                /^\/(layout\/default|shared\/(probe_history|probe_overview|route_advice|tunnel_form)|tunnel\/(list|create|edit)|route_(input|output)\/list|service\/list)$/,
             );
             file = path.join(root, "admin/view", component + ".html");
         } else if (url.pathname === "/login") file = path.join(root, "admin/view/login.html");
@@ -393,6 +414,36 @@ async function main() {
         await entryChart.locator(".g-probe-tooltip").getByText(primaryMemberName + " → " + backupMemberName, { exact: true }).waitFor();
         await selectionTrack.press("Escape");
         await screenshot("desktop-route-overview");
+        const adviceButton=page.getByRole("button",{name:"选路建议",exact:true}).first();
+        await adviceButton.click();
+        await modal().getByText("选路建议 · auto_input",{exact:true}).waitFor();
+        await modal().getByText("共 14 条 · 北京时间",{exact:true}).waitFor();
+        assert.equal(adviceReads.at(-1),"input");
+        assert.equal(await modal().getByText("模拟真实切换").count(),0);
+        await modal().getByText("已采纳",{exact:true}).waitFor();
+        await modal().getByText("下一页",{exact:true}).click();
+        assert.equal(await modal().locator(".advice-item").count(),4);
+        await modal().getByRole("button",{name:"UDP",exact:true}).click();
+        await modal().getByText("切换冷却中",{exact:true}).waitFor();
+        await modal().getByLabel("只看建议换线").check();
+        assert.equal(await modal().locator(".advice-item").count(),6);
+        assert.equal(await modal().getByText("切换冷却中").count(),0);
+        failAdvice=true;
+        await modal().getByRole("button",{name:"刷新",exact:true}).click();
+        await modal().getByText("建议读取失败测试",{exact:false}).first().waitFor();
+        failAdvice=false;
+        await modal().getByText("重试",{exact:true}).click();
+        await modal().locator(".advice-item").first().waitFor();
+        await closeProbe();
+        const firstEntry=page.locator(".g-route-input-table tbody tr").first();
+        await firstEntry.getByText("编辑",{exact:true}).click();
+        await modal().getByText("查看已记录的选路建议",{exact:true}).click();
+        const nestedAdvice=page.locator(".g-advice-dialog .ivu-modal:visible");
+        await nestedAdvice.locator(".advice-item").first().waitFor();
+        await nestedAdvice.locator(".ivu-modal-close").click();
+        await nestedAdvice.waitFor({state:"hidden"});
+        await modal().getByText("编辑入口",{exact:true}).waitFor();
+        await closeProbe();
         await entryChart.getByRole("button", { name: /最近切换 11:39:50/ }).click();
         await modal().getByText(routeSwitchReason, { exact: true }).waitFor();
         await closeProbe();
@@ -422,6 +473,18 @@ async function main() {
         await legacyChart.getByText("旧版单跳入口", { exact: true }).waitFor();
         await overflow();
         await screenshot("mobile-route-overview");
+        await adviceButton.click();
+        await modal().locator(".advice-item").first().locator("summary").click();
+        await modal().getByText(primaryMemberName+" · 23.4 分",{exact:true}).first().waitFor();
+        await screenshot("mobile-route-advice");
+        await page.setViewportSize({width:320,height:740});
+        assert.ok(await modal().locator(".advice-items").evaluate(el=>el.scrollWidth<=el.clientWidth),"建议列表横向溢出");
+        await closeProbe();
+        await page.setViewportSize({width:390,height:844});
+        await legacyCard.getByRole("button",{name:"选路建议",exact:true}).click();
+        await modal().getByText("暂无符合条件的评估记录。",{exact:true}).waitFor();
+        assert.equal(adviceReads.at(-1),"legacy");
+        await closeProbe();
         const touch = await browser.newPage({ viewport: { width: 320, height: 740 }, hasTouch: true, isMobile: true });
         try {
             await touch.goto(base + "/#/route_input/list");

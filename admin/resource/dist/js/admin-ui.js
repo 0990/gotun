@@ -86,6 +86,7 @@
                             <i-dropdown-item name="history">探测历史</i-dropdown-item>
                         </template>
                         <i-dropdown-item name="edit">编辑配置</i-dropdown-item>
+                        <i-dropdown-item v-if="unit === '入口'" name="advice">选路建议</i-dropdown-item>
                         <i-dropdown-item v-if="unit === '入口' || unit === '出口'" name="log">切换记录</i-dropdown-item>
                         <template v-if="unit === '隧道'">
                             <i-dropdown-item name="bandwidth" :disabled="row.disabled || !!bandwidthPending">带宽测速</i-dropdown-item>
@@ -405,6 +406,7 @@
                 if (action === "edit") this.invokeEdit(row);
                 if (action === "delete") this.invokeDelete(row);
                 if (action === "log") this.invokeSwitchLog(row);
+                if (action === "advice") this.invokeAdvice(row);
             },
             saveForm(fields) {
                 const { uuid, name } = this.editModalData;
