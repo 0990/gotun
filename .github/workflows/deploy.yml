@@ -3,9 +3,13 @@ on:
   workflow_dispatch:
     inputs:
       online_targets:
-        description: '留空部署全部配置的服务器，填服务器名可选部署目标（多个用逗号分隔），填 [] 仅构建'
+        description: '留空部署全部服务器，或填逗号分隔的 MagicDNS 名称。填 [] 仅构建'
         required: false
         default: ''
+      service:
+        description: '部署后重启的 systemd 服务'
+        required: false
+        default: 'gotun.service'
       ref:
         description: '部署的 git ref。填 tag（如 v0.2.5）会注入该版本；填分支（如 master）则版本为 dev'
         required: true
@@ -99,54 +103,31 @@ jobs:
         shell: bash
         env:
           ONLINE_TARGETS: ${{ inputs.online_targets }}
-          DEPLOY_CONFIG: ${{ secrets.GOTUN_DEPLOY_TARGETS }}
+          DEPLOY_HOSTS: ${{ secrets.GOTUN_DEPLOY_TARGETS }}
         run: |
-          targets=$(jq -nr --arg selection "$ONLINE_TARGETS" --arg config "$DEPLOY_CONFIG" '
-            def matches($pattern): if type == "string" then test($pattern) else false end;
-            def trim: gsub("^\\s+|\\s+$"; "");
-            def names: split(",") | map(trim);
-            def valid_name: matches("\\A[A-Za-z0-9][A-Za-z0-9_.:-]*\\z");
-            def has_duplicates: length != (unique | length);
-            def require($condition; $message): if $condition then . else error($message) end;
+          selected=${ONLINE_TARGETS//[[:space:]]/}
+          [[ "$selected" != '[]' ]] || exit 0
 
-            ($selection | trim | if . == "" then null elif startswith("[") then fromjson else names end) as $selected
-            | select($selected != [])
-            | ($config | trim | require(. != ""; "请配置 GitHub Actions Secret GOTUN_DEPLOY_TARGETS")
-                | if startswith("{") then
-                    [try fromjson catch error("GOTUN_DEPLOY_TARGETS 的 JSON 配置无效")][0] | to_entries
-                  else
-                    names | map({key: ., value: {host: .}})
-                  end) as $entries
-            | ($entries | map(.key)
-                | require(length > 0 and all(.[]; valid_name); "GOTUN_DEPLOY_TARGETS 中缺少有效的目标名称")
-                | require(has_duplicates | not; "GOTUN_DEPLOY_TARGETS 中存在重复目标")) as $configured
-            | ($entries | from_entries) as $targets
-            | ($selected // $configured
-                | require(all(.[]; valid_name); "online_targets 中存在无效的目标名称")
-                | require(has_duplicates | not; "online_targets 中存在重复目标"))[] as $name
-            | $targets[$name]
-            | require(type == "object"; "未配置部署目标 " + $name)
-            | {user: "root", service: "gotun.service", install_dir: "/data/gotun"} + .
-            | [$name, .host, .user, .service, .install_dir]
-            | require(
-                (.[1] | matches("\\A([A-Za-z0-9][A-Za-z0-9.-]*|[0-9A-Fa-f:]+:[0-9A-Fa-f:]+)\\z"))
-                and (.[2] | matches("\\A[A-Za-z_][A-Za-z0-9_-]*\\z"))
-                and (.[3] | matches("\\A[A-Za-z0-9_][A-Za-z0-9_.@-]*\\.service\\z"))
-                and (.[4] | matches("\\A(/[A-Za-z0-9._-]+)+/?\\z"));
-                "部署目标配置无效 " + $name
-              )
-            | @tsv
-          ')
-          if [[ -z "$targets" ]]; then
-            exit 0
+          host_pattern='[[:space:]]*[a-zA-Z0-9][a-zA-Z0-9.-]*[[:space:]]*'
+          list_pattern="^$host_pattern(,$host_pattern)*$"
+          if [[ ! "$DEPLOY_HOSTS" =~ $list_pattern || ( -n "$selected" && ! "$ONLINE_TARGETS" =~ $list_pattern ) ]]; then
+            echo "请在 GOTUN_DEPLOY_TARGETS 和 online_targets 中使用逗号分隔的 MagicDNS 名称。" >&2
+            exit 1
           fi
+          configured=${DEPLOY_HOSTS//[[:space:]]/}
+          IFS=, read -ra hosts <<< "${selected:-$configured}"
+          for host in "${hosts[@]}"; do
+            if [[ ",$configured," != *",$host,"* ]]; then
+              echo "部署目标 $host 未在 GOTUN_DEPLOY_TARGETS 中配置。" >&2
+              exit 1
+            fi
+            echo "::add-mask::$host"
+          done
+
           umask 077
           target_file=$(mktemp "$RUNNER_TEMP/gotun-targets.XXXXXX")
-          printf '%s\n' "$targets" > "$target_file"
+          printf '%s\n' "${hosts[@]}" | awk '!seen[$0]++' > "$target_file"
           printf 'file=%s\n' "$target_file" >> "$GITHUB_OUTPUT"
-          while IFS=$'\t' read -r name host _; do
-            echo "::add-mask::$host"
-          done <<< "$targets"
 
       - name: 下载部署产物
         if: steps.targets.outputs.file != ''
@@ -169,16 +150,19 @@ jobs:
         env:
           TARGET_FILE: ${{ steps.targets.outputs.file }}
           BINARY_NAME: ${{ needs.build.outputs.binary_name }}
+          SERVICE: ${{ inputs.service || 'gotun.service' }}
         run: |
           set -euo pipefail
+          [[ "$SERVICE" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*\.service$ ]] ||
+            { echo "请输入有效的 systemd 服务名，例如 gotun.service。" >&2; exit 1; }
           artifact="deploy-artifact/$BINARY_NAME"
           checksum=$(sha256sum -- "$artifact")
           checksum=${checksum%% *}
           remote_script=$(cat <<'BASH'
           set -euo pipefail
-          cd -- "$1"
-          service=$2
-          checksum=$3
+          cd /data/gotun
+          service=$1
+          checksum=$2
 
           # 与服务器上的一键更新脚本共用安装目录锁。
           exec 9>.gotun-update.lock
@@ -230,19 +214,19 @@ jobs:
           # 将固定脚本作为远程 Bash 的参数，SSH 标准输入用于传输二进制。
           remote_script=${remote_script//\'/\'\\\'\'}
           failed=0
-          while IFS=$'\t' read -r name host user service install_dir; do
+          while IFS= read -r host; do
             if ! tailscale ping --tsmp -c 3 "$host" >/dev/null &&
                ! tailscale ping -c 3 --until-direct=false "$host" >/dev/null; then
-              echo "部署目标 $name 的 Tailscale 连接失败。" >&2
+              echo "部署目标 $host 的 Tailscale 连接失败。" >&2
               failed=1
               continue
             fi
 
-            echo "正在部署 $name。"
-            if tailscale ssh "$user@$host" "bash -c '$remote_script' gotun-deploy '$install_dir' '$service' '$checksum'" < "$artifact"; then
-              echo "部署目标 $name 更新成功。"
+            echo "正在部署 $host。"
+            if tailscale ssh "root@$host" "bash -c '$remote_script' gotun-deploy '$SERVICE' '$checksum'" < "$artifact"; then
+              echo "部署目标 $host 更新成功。"
             else
-              echo "部署目标 $name 更新失败。" >&2
+              echo "部署目标 $host 更新失败。" >&2
               failed=1
             fi
           done < "$TARGET_FILE"
