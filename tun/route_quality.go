@@ -32,6 +32,11 @@ type routeMemberQualityState struct {
 }
 
 type routeQualityMonitor struct {
+	udpCurrent string
+	udpSince   time.Time
+	udpAt      time.Time
+	udpSource  Service
+	udpPath    Service
 	mu         sync.Mutex
 	cfg        RouteConfig
 	mgr        *Manager
@@ -61,6 +66,9 @@ func (q *routeQualityMonitor) chooseLocked(name, reason string, now time.Time) {
 		return
 	}
 	q.log.recordReason(q.current, name, reason)
+	if q.cfg.Quality.LinkMode != "" && q.mgr != nil && q.mgr.history != nil {
+		q.recordLinkSwitch(name, reason, now)
+	}
 	q.current, q.lastSwitch = name, now
 }
 
@@ -164,10 +172,19 @@ func (q *routeQualityMonitor) applyRound(results map[string]routeProbeResult, av
 	}
 	q.ensureCurrentLocked(available, now)
 	cur := q.states[q.current]
+	if q.cfg.Quality.LinkMode != "" && q.cfg.Quality.IndependentUDP {
+		q.evaluateLink(available, now, true, allFailed)
+	}
 	if cur == nil || allFailed {
+		if cur != nil && q.cfg.Quality.LinkMode != "" {
+			q.evaluateLink(available, now, false, true)
+		}
 		return
 	}
 	if q.tryFaultSwitchLocked(available, cur, now) {
+		return
+	}
+	if q.cfg.Quality.LinkMode != "" && q.evaluateLink(available, now, false, false) {
 		return
 	}
 	if now.Sub(q.lastSwitch) < time.Duration(*q.cfg.Quality.SwitchCooldownSec)*time.Second {

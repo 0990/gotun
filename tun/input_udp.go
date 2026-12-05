@@ -11,6 +11,7 @@ import (
 )
 
 type inputUDP struct {
+	hopKey string
 	inputBase
 
 	addr         string
@@ -81,6 +82,11 @@ func (p *inputUDP) serve() {
 			return
 		}
 
+		if p.hopKey != "" && hopReply(buf[:n], p.hopKey, time.Now()) {
+			_, _ = relayer.WriteTo(buf[:n], srcAddr)
+			pool.PutBuf(buf)
+			continue
+		}
 		id := srcAddr.String()
 
 		data := buf[0:n]

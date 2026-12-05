@@ -12,11 +12,12 @@ import (
 )
 
 type Manager struct {
-	services map[string]Service
-	routes   map[string]*routeService
-	lock     sync.RWMutex
-	tunDir   string
-	history  *probehistory.Store
+	linkReady <-chan struct{}
+	services  map[string]Service
+	routes    map[string]*routeService
+	lock      sync.RWMutex
+	tunDir    string
+	history   *probehistory.Store
 }
 
 func NewManager(tunDir string) *Manager {
@@ -26,6 +27,13 @@ func NewManager(tunDir string) *Manager {
 		lock:     sync.RWMutex{},
 		tunDir:   tunDir,
 	}
+}
+
+// DelayLinkProbes 在首次启动前调用，等待本机隧道、路由和内置服务全部加载。
+func (m *Manager) DelayLinkProbes() func() {
+	ready := make(chan struct{})
+	m.linkReady = ready
+	return sync.OnceFunc(func() { close(ready) })
 }
 
 func (m *Manager) Run() error {
@@ -198,7 +206,11 @@ func (m *Manager) AllService() map[string]Service {
 	m.lock.RLock()
 	defer m.lock.RUnlock()
 
-	return m.services
+	out := make(map[string]Service, len(m.services))
+	for name, svc := range m.services {
+		out[name] = svc
+	}
+	return out
 }
 
 func (m *Manager) ServiceFile(name string) string {
@@ -230,12 +242,18 @@ func (m *Manager) rollbackReplaceLocked(oldName string, oldCfg Config, cause err
 }
 
 func (m *Manager) prepareManagedService(config Config) (Service, error) {
+	if err := config.validateLink(); err != nil {
+		return nil, err
+	}
 	if config.Disabled {
 		return NewDisabledService(config), nil
 	}
 	s, err := NewService(config)
 	if err == nil {
 		m.attachProbeHistory(s)
+		if server, ok := s.(*Server); ok {
+			server.links = newLinkMonitor(m, server)
+		}
 	}
 	return s, err
 }

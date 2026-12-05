@@ -83,6 +83,9 @@ func (r *RouteConfig) validateBasic() error {
 	if r.ProbeMode != "" && !r.usesFullPathProbe() && !(r.Mode == RouteModeInput && r.Policy == "priority" && r.ProbeMode == RouteProbeLegacyFrame) {
 		return errors.New("探测模式无效")
 	}
+	if r.Quality.LinkMode != "" && r.Policy != "quality" {
+		return errors.New("链路评估仅支持质量优先入口")
+	}
 	if r.usesFullPathProbe() {
 		if err := r.Quality.validate(); err != nil {
 			return err

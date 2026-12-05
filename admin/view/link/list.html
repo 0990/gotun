@@ -1,0 +1,237 @@
+<template>
+    <div class="lq">
+        <div class="g-page-heading">
+            <div><div class="g-eyebrow">NETWORK / QUALITY</div><h1>线路质量</h1>
+                <p>实时指标取近 5 分钟。勾选隧道，对齐查看延迟和卡顿。</p></div>
+            <div class="lq-actions">
+                <a class="g-btn" href="/link-guide.html" target="_blank" rel="noopener">指标说明书 ↗</a>
+                <button class="g-btn" :disabled="loading" @click="refresh(true)">刷新</button>
+            </div>
+        </div>
+        <div class="lq-bar">
+            <input type="search" v-model.trim="query" class="ivu-input" placeholder="搜索隧道或分组" aria-label="搜索隧道或分组">
+            <label><input type="checkbox" v-model="auto"> 每 10 秒刷新</label>
+            <span>{{ updated ? '更新于 ' + clock(updated) : '等待更新' }}</span>
+        </div>
+        <p role="alert" v-if="error" class="g-route-hint">{{ error }}</p>
+        <section class="g-panel lq-panel lq-list">
+            <div class="lq-scroll">
+                <table>
+                    <thead><tr><th>隧道 / 分组</th><th>协议</th><th>端到端状态</th><th>P50 / P95 / P99</th><th>抖动</th><th>超时 / 样本</th><th>卡顿 / 累计</th><th>最长卡顿</th><th>单跳 P95</th></tr></thead>
+                    <tbody>
+                        <tr v-for="r in visible" :key="r.uuid" :class="{picked:selected.includes(r.uuid)}">
+                            <td><label><input type="checkbox" v-model="selected" :value="r.uuid" :disabled="selected.length >= 4 && !selected.includes(r.uuid)"> {{ r.name }}</label>
+                                <div class="lq-sub">{{ r.group || '未分组' }} · <router-link :to="{path:'/tunnel/edit',query:{name:r.name}}">配置</router-link></div></td>
+                            <td>{{ r.network }}</td>
+                            <td><span class="lq-state" :class="state(r)[1]">{{ state(r)[0] }}</span></td>
+                            <template v-if="r.series.echo && r.series.echo.count">
+                                <td data-label="P50 / P95 / P99">{{ percentiles(r.series.echo) }}</td><td data-label="抖动">{{ ms(r.series.echo.jitter, r.series.echo.count - r.series.echo.failed > 1) }}</td>
+                                <td data-label="超时 / 样本">{{ r.series.echo.timeout }} / {{ r.series.echo.count }}<div class="lq-sub">{{ ratio(r.series.echo.timeout,r.series.echo.count) }}</div></td>
+                                <td data-label="卡顿 / 累计">{{ r.series.echo.stalls }} 次 / {{ duration(r.series.echo.stall_ms) }}</td><td data-label="最长卡顿">{{ duration(r.series.echo.max_stall_ms) }}</td>
+                            </template>
+                            <td colspan="5" v-else class="lq-muted">{{ r.series.echo ? '正在采样' : '可在编辑隧道中开启端到端 Echo' }}</td>
+                            <td data-label="单跳 P95">{{ metric(r.series.hop,'p95') }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <p v-if="!visible.length" class="lq-empty">{{ loading ? '正在加载…' : '没有匹配的隧道' }}</p>
+        </section>
+
+        <div class="lq-heading"><h2>分段与业务体验</h2><span>可同时对比 4 条隧道 · 时间均为北京时间</span></div>
+        <p v-if="!picked.length" class="lq-empty">请勾选上方隧道查看详情。</p>
+        <div class="lq-cards">
+            <article class="g-panel lq-card" v-for="r in picked" :key="r.uuid">
+                <h3>{{ r.name }} <small>{{ r.network }}</small></h3>
+                <div class="lq-path"><span>本机</span> → <span>下一跳 {{ metric(r.series.hop,'p95') }}</span>
+                    <template v-if="r.remote"> → <span>{{ r.remote }} {{ r.remote_error ? '—' : metric(r.series.remote,'p95') }}</span></template>
+                </div>
+                <p v-if="r.remote_error" class="lq-bad">下游数据不可用 · {{ r.remote_error }}</p>
+                <div v-for="(s,k) in r.series" :key="k" class="lq-data">
+                    <strong>{{ labels[k] }}</strong><span>P95 {{ metric(s,'p95') }} · 失败 {{ s.failed }}/{{ s.count }} · {{ s.at ? clock(s.at) : '待采样' }}</span>
+                    <p v-if="s.last_error" class="lq-bad">{{ s.last_error }}</p>
+                </div>
+                <template v-if="r.series.echo && r.series.echo.count">
+                    <p>慢 {{ r.series.echo.slow }} 次 · 严重或失败 {{ r.series.echo.severe }} 次 · 最多连败 {{ r.series.echo.max_failures }} 次 · 慢阈值 {{ r.series.echo.slow_ms }} ms</p>
+                    <p>样本成功率 {{ ratio(r.series.echo.count-r.series.echo.failed,r.series.echo.count) }} · 最大写耗时 {{ r.series.echo.write_max }} ms · 在途 {{ r.series.echo.pending_ms || 0 }} ms</p>
+                    <p v-if="r.network==='UDP'">往返丢包估计 {{ ratio(r.series.echo.lost,r.series.echo.sent) }} · 乱序 {{ r.series.echo.reordered }} · 迟到 {{ r.series.echo.late }} · 重复 {{ r.series.echo.duplicate }} · 大包失败 {{ r.series.echo.large_failed }}/{{ r.series.echo.large }}</p>
+                </template>
+                <div class="lq-data" v-for="(b,k) in r.business" :key="'http'+k">
+                    <strong>HTTPS · {{ k }}</strong><span>{{ status[b.status] || '评估中' }} · {{ b.last_duration_ms ? b.last_duration_ms+' ms' : '—' }} · 不良 {{ b.bad_samples }}/{{ b.samples }}</span>
+                </div>
+                <p v-if="!Object.keys(r.series).length">当前未采样，仍可查看保留期内的历史。</p>
+            </article>
+        </div>
+
+        <div class="lq-heading"><h2>同一时间轴</h2>
+            <select v-model="windowSize" aria-label="趋势时间范围" class="ivu-input">
+                <option v-for="w in windows" :value="w[0]" :key="w[0]">{{ w[1] }}</option>
+            </select>
+        </div>
+        <section class="g-panel lq-card" v-if="picked.length">
+            <div class="lq-key"><span>绿 · 正常</span><span>橙 · 慢</span><span>红 · 失败</span><span>空白 · 无样本</span></div>
+            <p>柱高表示该格内最高 P95，HTTPS 显示最慢请求。每格 {{ step/1000 }} 秒，悬停或轻触查看详情。</p>
+            <div v-if="!lanes.length" class="lq-empty">此区间还没有历史数据，首个统计桶结束后显示。</div>
+            <div class="lq-lane" v-for="lane in lanes" :key="lane.title">
+                <div><strong>{{ lane.title }}</strong><small>峰值 {{ lane.peak }} ms</small></div>
+                <svg viewBox="0 0 720 64" preserveAspectRatio="none" role="img" :aria-label="lane.title">
+                    <rect v-for="(p,i) in lane.points" :key="i" :x="p.x" :width="p.w" :y="64-p.h" :height="p.h"
+                        :fill="p.failed ? '#c33c3c' : p.slow ? '#c47916' : '#18846b'" @mouseenter="hint=p.tip" @click="hint=p.tip"><title>{{ p.tip }}</title></rect>
+                </svg>
+            </div>
+            <div class="lq-axis" v-if="lanes.length"><span>{{ clock(start) }}</span><span>{{ clock(end) }}</span></div>
+            <p class="lq-tip" v-if="hint">{{ hint }}</p>
+        </section>
+        <div class="lq-heading" v-if="picked.length"><h2>卡顿事件</h2><span>每条隧道最近 100 条 · 事件结束后入库</span></div>
+        <section class="g-panel lq-panel" v-if="picked.length">
+            <div class="lq-scroll" v-if="events.length"><table>
+                <thead><tr><th>开始时间</th><th>隧道</th><th>阶段</th><th>持续</th><th>峰值耗时</th><th>失败</th></tr></thead>
+                <tbody><tr v-for="(e,i) in events" :key="i"><td>{{ clock(e.data.start) }}</td><td>{{ e.name }}</td><td>{{ labels[e.series] }}</td><td>{{ duration(e.data.end-e.data.start) }}</td><td>{{ e.data.peak }} ms</td><td>{{ e.data.failed }}</td></tr></tbody>
+            </table></div>
+            <p v-else class="lq-empty">当前区间无已结束的卡顿事件。</p>
+        </section>
+        <div class="lq-heading"><h2>选路评估</h2>
+            <select v-if="routes.length" v-model="routeID" aria-label="选择路由入口" class="ivu-input"><option v-for="r in routes" :key="r.uuid" :value="r.uuid">{{ r.name }}</option></select>
+        </div>
+        <section class="g-panel lq-panel">
+            <p v-if="!decisions.length" class="lq-empty">暂无评估。在「智能路由 · 入口」的质量优先策略中开启链路评估。</p>
+            <div v-else class="lq-scroll"><table>
+                <thead><tr><th>评估时间</th><th>协议</th><th>动作</th><th>当前 → 建议</th><th>代价（越低越好）</th><th>依据</th></tr></thead>
+                <tbody><tr v-for="(d,i) in decisions" :key="i">
+                    <td>{{ clock(d.at) }}</td><td>{{ d.series.toUpperCase() }}</td><td>{{ d.step===-2 ? '实际首选变化' : d.data.applied ? '采纳建议' : d.data.mode==='observe' ? '仅观察' : '未切换' }}</td>
+                    <td>{{ d.data.from || '—' }} → {{ d.data.to || '—' }}</td>
+                    <td><div v-for="(s,k) in (d.data.scores || {})" :key="k">{{ k }} · {{ s.cost.toFixed(1) }} 分</div></td><td>{{ d.data.reason }}</td>
+                </tr></tbody>
+            </table></div>
+        </section>
+    </div>
+</template>
+<script>
+module.exports = {
+    data() {
+        return {
+            rows:[], routes:[], routeID:"", decisions:[], histories:{}, selected:[], query:"", updated:0, loading:false, error:"", hint:"",
+            auto:true, timer:null, windowSize:"10m", token:0, decisionToken:0,
+            labels:{echo:"端到端", first:"新连接首包", hop:"本地单跳", remote:"下游单跳", dns:"DNS"},
+            status:{normal:"正常",slow:"慢",failed:"失败",common_failure:"共同失败"},
+            windows:[["10m","近 10 分钟"],["1h","近 1 小时"],["24h","近 24 小时"],["7d","近 7 天"],["30d","近 30 天"]]
+        };
+    },
+    computed:{
+        visible(){return this.rows.filter(r=>(r.name+" "+r.group).toLowerCase().includes(this.query.toLowerCase()));},
+        picked(){return this.rows.filter(r=>this.selected.includes(r.uuid));},
+        base(){return Object.values(this.histories)[0]||{};},
+        step(){return this.base.step||10000;},start(){return this.base.since||0;},end(){return this.base.until||0;},
+        lanes(){
+            const lanes=[];
+            for(const r of this.picked){
+                const grouped=new Map();
+                for(const p of (this.histories[r.uuid]||{}).trends||[]){
+                    if(!grouped.has(p.series))grouped.set(p.series,[]);
+                    grouped.get(p.series).push(p);
+                }
+                for(const [key,items] of grouped){
+                    const title=r.name+" · "+(this.labels[key]||key);
+                    const peak=Math.max(0,...items.map(p=>p.p95));
+                    const span=Math.max(1,this.end-this.start);
+                    const points=items.map(p=>Object.assign({},p,{
+                        x:720*(p.at-this.start)/span,w:Math.max(1,720*this.step/span-0.6),h:Math.max(5,62*p.p95/Math.max(1,peak)),
+                        tip:title+" · "+this.clock(p.at)+" · "+p.p95+" ms · "+p.count+" 次，慢 "+p.slow+"，失败 "+p.failed
+                    }));
+                    lanes.push({title,points,peak});
+                }
+            }
+            return lanes;
+        },
+        events(){
+            const list=[];
+            for(const r of this.picked)for(const e of (this.histories[r.uuid]||{}).events||[])list.push(Object.assign({name:r.name},e));
+            return list.sort((a,b)=>b.at-a.at);
+        }
+    },
+    watch:{selected(){this.loadHistory();},windowSize(){this.loadHistory();},routeID(){this.loadDecisions();}},
+    methods:{
+        clock(t){return new Date(t+28800000).toISOString().slice(5,19).replace("T"," ");},
+        duration(ms){return ms<1000?ms+" ms":(ms/1000).toFixed(1)+" s";},
+        ratio(a,b){return b?(100*a/b).toFixed(2)+"%":"—";},
+        ms(v,valid){return valid?v+" ms":"—";},
+        metric(s,k){return s&&s.count>s.failed?s[k]+" ms":"—";},
+        percentiles(s){return s.count>s.failed?[s.p50,s.p95,s.p99].join(" / ")+" ms":"—";},
+        state(r){
+            const s=r.series.echo;
+            if(r.status!=="running")return [r.status==="disabled"?"已停用":"未运行",""];
+            if(!s)return ["未开启",""];
+            if(!s.count)return ["等待样本",""];
+            if(this.updated-s.at>45000)return ["样本过期",""];
+            if(s.consecutive>=3)return ["连续失败","bad"];
+            if(s.pending_ms>=s.slow_ms)return ["等待回包","warn"];
+            return s.stalls?["有波动","warn"]:["正常","ok"];
+        },
+        async request(url,params){
+            const {data}=await this.axios.get(url,{params});
+            if(data.code!==200)throw new Error(data.msg||"请求失败");
+            return data.data;
+        },
+        async refresh(force){
+            if(this.loading)return;
+            this.loading=true;this.error="";
+            try{
+                const [rows,routes]=await Promise.all([this.request("/api/link/list"),this.axios.post("/api/route_input/list",{})]);
+                this.rows=rows||[];this.routes=routes.data.data.list||[];
+                if(!this.routes.some(r=>r.uuid===this.routeID))this.routeID=(this.routes[0]||{}).uuid||"";
+                else await this.loadDecisions();
+                if(!this.updated)this.selected=this.rows.filter(r=>r.series.echo).slice(0,2).map(r=>r.uuid);
+                else if(force || this.windowSize==="10m" || this.windowSize==="1h")await this.loadHistory(true);
+                this.updated=Date.now();
+            }catch(e){this.error=e.message;}finally{this.loading=false;}
+        },
+        async loadHistory(keep){
+            const token=++this.token;
+            if(!keep){this.histories={};this.hint="";}
+            try{
+                const histories={};
+                await Promise.all(this.picked.map(async r=>{histories[r.uuid]=await this.request("/api/link/history",{uuid:r.uuid,window:this.windowSize});}));
+                if(token===this.token)this.histories=histories;
+            }catch(e){if(token===this.token)this.error=e.message;}
+        },
+        async loadDecisions(){
+            const token=++this.decisionToken;
+            if(!this.routeID){this.decisions=[];return;}
+            try{
+                const data=await this.request("/api/link/decisions",{uuid:this.routeID});
+                if(token===this.decisionToken)this.decisions=data||[];
+            }catch(e){this.decisions=[];this.error=e.message;}
+        }
+    },
+    created(){this.refresh(true);this.timer=setInterval(()=>{if(this.auto&&!document.hidden)this.refresh(false);},10000);},
+    beforeDestroy(){clearInterval(this.timer);this.token++;this.decisionToken++;}
+};
+</script>
+<style>
+.lq{font-variant-numeric:tabular-nums;color:var(--g-text,#203831);font-size:13px}
+.lq-actions,.lq-bar,.lq-heading,.lq-key,.lq-data,.lq-axis,.lq-lane>div{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.lq-bar{margin:12px 0 16px}.lq-bar .ivu-input{max-width:245px}.lq-heading .ivu-input{width:180px;max-width:100%}
+.lq-heading,.lq-data,.lq-axis,.lq-lane>div{justify-content:space-between}
+.lq-heading{margin:28px 0 12px}.lq h2{font-size:17px;font-weight:650}.lq h3{font-size:15px;margin:0 0 12px;overflow-wrap:anywhere}
+.lq small,.lq-sub,.lq-bar,.lq-muted,.lq-heading span,.lq-card p,.lq-empty,.lq-axis{color:#536963;font-size:12px}
+.lq-panel,.lq-card{min-width:0;overflow:hidden}.lq-card{padding:18px}.lq-card p{margin:8px 0;line-height:1.65;overflow-wrap:anywhere}
+.lq-scroll{overflow:auto;max-height:450px}.lq table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}
+.lq th,.lq td{padding:13px 16px;border-bottom:1px solid #e4ebe8}.lq th{background:#f4f8f6;position:sticky;top:0;color:#49615a;font-weight:550;z-index:1}
+.lq tr.picked{background:#f1faf6}.lq input[type=checkbox]{accent-color:#13765c;vertical-align:middle}.lq label{cursor:pointer}
+.lq-sub{margin-top:4px;padding-left:17px}.lq a{color:#126c57}.lq-state{display:inline-block;border-radius:5px;padding:3px 8px;background:#f1f3f5}
+.lq-state.ok{background:#dcf5ea;color:#126044}.lq-state.warn{background:#fff0ce;color:#81510d}.lq-state.bad,.lq-card .lq-bad{color:#a52e2e;background:#ffeded}
+.lq-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:14px}
+.lq-path{padding:10px 12px;background:#f2f7f5;border-radius:8px;overflow-wrap:anywhere;margin-bottom:8px}
+.lq-data{padding:9px 0;border-bottom:1px solid #edf0ee;gap:5px;overflow-wrap:anywhere}
+.lq-lane{margin-top:18px}.lq-lane svg{display:block;width:100%;height:55px;background:repeating-linear-gradient(to right,#f6f9f8,#f6f9f8 calc(10% - 1px),#dde8e4 calc(10% - 1px),#dde8e4 10%);margin:6px 0}
+.lq-lane rect:hover{opacity:.65}.lq-key span:before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px;background:#18846b}
+.lq-key span:nth-child(2):before{background:#c47916}.lq-key span:nth-child(3):before{background:#c33c3c}.lq-key span:nth-child(4):before{background:#e6ece9}
+.lq-empty{padding:25px;text-align:center}.lq-tip{background:#edf6f1;padding:8px}.lq-lane strong{overflow-wrap:anywhere}
+@media(max-width:700px){
+.lq-list thead{display:none}.lq-list table,.lq-list tbody{display:block}
+.lq .lq-list tr{display:grid;grid-template-columns:1fr auto auto;gap:6px 8px;padding:13px;margin:0 0 10px;border-radius:9px;border:1px solid #dbe7e1;white-space:normal}
+.lq .lq-list td{border:0;padding:0;overflow-wrap:anywhere}.lq .lq-list td:nth-child(n+4){grid-column:1/-1;display:flex;align-items:center;gap:7px}
+.lq-list td[data-label]:before{content:attr(data-label);color:#536963;margin-right:auto;font-size:12px}
+.lq-list td[data-label] .lq-sub{margin:0;padding:0}.lq .lq-list .lq-scroll{max-height:515px}
+.lq .g-page-heading{align-items:flex-start;flex-direction:column;gap:12px}.lq-card{padding:13px}.lq-bar .ivu-input{max-width:none}.lq td,.lq th{padding:10px}.lq-heading{margin-top:20px}}
+</style>

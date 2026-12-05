@@ -473,9 +473,8 @@ async function main() {
         await overview.locator(".g-probe-tooltip").getByText("慢 1 次", { exact: true }).waitFor();
         await frameTrack.press("Escape");
         failOverview = true;
-        await page.getByRole("button", { name: "检测工具", exact: true }).click();
-        await modal().getByRole("button", { name: "刷新列表", exact: true }).click();
-        await closeProbe();
+        const tunnelRefresh = page.locator(".g-toolbar").getByRole("button", { name: "刷新列表", exact: true });
+        await Promise.all([page.waitForResponse("**/api/tunnel/list"), tunnelRefresh.click()]);
         await page.getByText("探测图更新失败，显示上次结果", { exact: false }).waitFor();
         assert.ok(await routeTrack.isVisible());
         failOverview = false;
@@ -605,6 +604,10 @@ async function main() {
             await page.setViewportSize({ width, height: 844 });
             await overflow();
             await readableText();
+            const filters = await page.getByRole("group", { name: "状态筛选" }).boundingBox();
+            const tools = await page.locator(".g-toolbar-actions").boundingBox();
+            assert.ok(filters && tools && filters.x + filters.width <= tools.x, `宽度 ${width} 下筛选器与工具按钮重叠`);
+            assert.ok(await tunnelRefresh.isVisible());
         }
         await page.setViewportSize({ width: 390, height: 844 });
         assert.ok(

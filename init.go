@@ -77,6 +77,8 @@ func Run(fileName string, tunDir string) error {
 			logrus.WithError(err).Error("关闭探测历史失败")
 		}
 	}()
+	defer mgr.StopLinkProbes()
+	startProbes := mgr.DelayLinkProbes()
 	err = mgr.Run()
 	if err != nil {
 		return err
@@ -94,6 +96,7 @@ func Run(fileName string, tunDir string) error {
 		return err
 	}
 
+	startProbes()
 	authMgr := route.NewAuthManager(fileName, appCfg.WebUsername, appCfg.WebPassword, appCfg.WebLoginFailLimitInHour)
 
 	// 核心2：启动CRUD服务

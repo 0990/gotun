@@ -21,6 +21,7 @@ const Retention = 7 * 24 * time.Hour
 
 // Record 是一次原始探测，完整链路结果额外关联来源入口。
 type Record struct {
+	link         *LinkPoint
 	ID           int64     `json:"id"`
 	TunnelUUID   string    `json:"tunnel_uuid"`
 	Time         time.Time `json:"time"`
@@ -102,6 +103,9 @@ func Open(filename string) (*Store, error) {
 			connectivity TEXT NOT NULL,
 			error TEXT NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS link_history (id INTEGER PRIMARY KEY, owner TEXT NOT NULL, series TEXT NOT NULL, at INTEGER NOT NULL, step INTEGER NOT NULL, payload TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS link_owner ON link_history(owner,step,at);
+        CREATE INDEX IF NOT EXISTS link_time ON link_history(at);
 		CREATE INDEX IF NOT EXISTS probe_tunnel_id ON probe_history(tunnel_uuid, id DESC);
 		CREATE INDEX IF NOT EXISTS probe_time ON probe_history(probed_at);
 		CREATE INDEX IF NOT EXISTS probe_tunnel_time ON probe_history(tunnel_uuid, probed_at, kind, route_uuid, status);`)
@@ -256,6 +260,13 @@ func (s *Store) insert(records []Record) error {
 	}
 	defer stmt.Close()
 	for _, r := range records {
+		if r.link != nil {
+			p := r.link
+			if _, err := tx.Exec("INSERT INTO link_history(owner,series,at,step,payload) VALUES(?,?,?,?,?)", r.TunnelUUID, p.Series, p.At, p.Step, string(p.Data)); err != nil {
+				return err
+			}
+			continue
+		}
 		if _, err := stmt.Exec(r.TunnelUUID, r.Time.UnixMilli(), r.Kind, r.RouteUUID, r.RouteName, r.Status, r.DurationMS, r.Connectivity, r.Error); err != nil {
 			return err
 		}
@@ -264,6 +275,19 @@ func (s *Store) insert(records []Record) error {
 }
 
 func (s *Store) prune(now time.Time) error {
+	for {
+		res, err := s.db.Exec("DELETE FROM link_history WHERE id IN (SELECT id FROM link_history WHERE at < ? OR (step=10 AND at < ?) LIMIT 5000)", now.Add(-30*24*time.Hour).UnixMilli(), now.Add(-Retention).UnixMilli())
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n < 5000 {
+			break
+		}
+	}
 	// 分批删除，避免长事务占用写锁；查询也始终排除 7 天以前的记录。
 	for {
 		result, err := s.db.Exec(`DELETE FROM probe_history WHERE id IN (SELECT id FROM probe_history WHERE probed_at < ? LIMIT 5000)`, now.Add(-Retention).UnixMilli())

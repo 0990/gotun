@@ -198,6 +198,7 @@ module.exports = {
             instanceHost: window.location.host,
             menu: [
                 { icon: "tunnel", title: "隧道管理", mobile: "隧道", name: "tunnel_list" },
+                { icon: "activity", title: "线路质量", mobile: "质量", name: "link_list" },
                 { icon: "output", title: "智能路由 · 出口", mobile: "路由出口", name: "route_output_list" },
                 { icon: "input", title: "智能路由 · 入口", mobile: "路由入口", name: "route_input_list" },
                 { icon: "service", title: "内置服务", mobile: "服务", name: "service_list" },
@@ -212,6 +213,11 @@ module.exports = {
                     name: "tunnel_list",
                     path: "/tunnel/list",
                     url: "/render?path=/tunnel/list",
+                },
+                {
+                    name: "link_list",
+                    path: "/link/list",
+                    url: "/render?path=/link/list",
                 },
                 {
                     name: "tunnel_create",

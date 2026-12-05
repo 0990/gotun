@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gotun · 线路质量指标说明书</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#173a35;background:#f3f6f5;font:16px/1.8 system-ui,"Microsoft YaHei",sans-serif}main,header>div{width:min(1040px,92%);margin:auto}
+header{background:#103e38;color:#f8fffb;padding:46px 0 42px}header small{color:#a4e1cc;letter-spacing:.15em;font-weight:600}h1,h2,h3,p{margin:0 0 12px}h1{font-size:clamp(28px,4vw,42px);letter-spacing:-.04em}header p{color:#d6e9e4;max-width:48em}
+nav{display:flex;flex-wrap:wrap;gap:9px 20px;padding:20px 0}a{color:#106a54;text-underline-offset:4px}section{background:white;border:1px solid #d9e3e0;border-radius:14px;padding:clamp(16px,3vw,32px);margin-bottom:20px;scroll-margin:15px}
+h2{font-size:23px}h2 span{color:#157a60;font-size:15px;margin-right:12px;vertical-align:3px}h3{margin-top:22px;font-size:18px}p,li{color:#365550}strong{color:#123c34}ul,ol{padding-left:22px}li{margin-bottom:7px}
+table{width:100%;font-size:15px;border-collapse:collapse;text-align:left}th,td{padding:12px 10px;vertical-align:top;border-bottom:1px solid #e4ebe8}th{background:#eff6f2}td:first-child{width:24%;font-weight:600}code,pre{font-family:Consolas,monospace;font-size:.93em;overflow-wrap:anywhere}code{color:#125d4c;background:#edf5f1;padding:1px 4px;border-radius:4px}pre{white-space:pre-wrap;padding:16px 20px;background:#113c36;color:#ecfff6;border-radius:8px}
+.example{padding:18px;background:#f1f7f4;border-radius:10px;margin:16px 0}.example>div{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}.example b{display:block;font-size:22px;font-variant-numeric:tabular-nums}.example small{color:#4b665f}.warn{background:#fff5dd;padding:12px 16px;border-left:3px solid #c07d20;margin:12px 0}.bad{color:#a83832}.key{color:#98601c}footer{text-align:center;font-size:13px;color:#506e65;padding:5px 0 35px}
+@media(max-width:640px){body{font-size:15px}header{padding:26px 0}.example>div{grid-template-columns:1fr 1fr}td,th{padding:9px 5px;overflow-wrap:anywhere}td:first-child{width:29%}h2{font-size:20px}}@media print{body{background:white}header{background:white;padding:8px 0}header,header small,header p{color:#123c34}nav{display:none}section{border:none;padding:8px;margin:0}h2,h3{break-after:avoid}tr,.example,pre{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header><div><small>GOTUN　/　运维手册</small><h1>线路质量怎么看</h1>
+<p>先看端到端有没有停顿，再用单跳缩小范围，最后对照 HTTPS 和 DNS，判断慢在隧道里还是出口之后。</p></div></header>
+<main>
+<nav><a href="#read">快速读图</a><a href="#metrics">指标口径</a><a href="#locate">定位卡顿</a><a href="#setup">启用探测</a><a href="#policy">选路评估</a><a href="#history">历史与限制</a></nav>
+<section id="read"><h2><span>01</span>一分钟看一次卡顿</h2>
+<ol><li>打开后台的<strong>线路质量</strong>，搜索分组，勾选同一出口的 TCP 和 UDP 隧道。最多对比 4 条，表格显示近 5 分钟的数据。</li>
+<li>先看「超时 / 样本」「卡顿 / 累计」和「最长卡顿」。再对比 P50 与 P99，判断延迟一直偏高，还是偶尔停顿。</li>
+<li>在「同一时间轴」选择时间范围。把指针移到柱上，或在手机上轻触，核对时间、耗时和失败次数，再看下方卡顿事件。</li></ol>
+<div class="example"><small>示例数据 · 一条 UDP 隧道 · 近 5 分钟</small><div>
+<div><small>P50 / P95 / P99</small><b>70 / 88 / 930 ms</b></div><div><small>超时 / 样本</small><b>4 / 600</b></div>
+<div><small>卡顿 / 累计</small><b>2 次 / 4.6 s</b></div><div><small>最长卡顿</small><b class="bad">3.2 s</b></div></div></div>
+<p>大部分成功回包在 88 ms 内，但尾部接近一秒，还发生过 3.2 秒的停顿。如果 600 个数据报都已发送且有 4 个超时，估计往返丢包率为 0.67%。需要查最长事件前后的分段数据。</p>
+<p><strong>绿色</strong>表示该格样本正常，<strong class="key">橙色</strong>表示有慢响应，<strong class="bad">红色</strong>表示有失败。失败优先显示。空白表示没有记录，不能据此判定线路正常。每条图的高度按各自峰值缩放，比较延迟请看数值。</p></section>
+<section id="metrics"><h2><span>02</span>每个数字代表什么</h2><table>
+<thead><tr><th>Web 指标</th><th>读法</th></tr></thead><tbody>
+<tr><td>端到端</td><td>通过指定成员的真实业务路径到 Echo 再回来，覆盖中转、加解密和出口代理。目标为出口回环地址时不含出口到公网的网络。</td></tr>
+<tr><td>单跳 / 下游单跳</td><td>本机到下一跳，以及中转机上报的下一段。TCP 使用帧探测，UDP 使用经认证的单跳应答。下游每 5 秒抽取最新值，可能漏掉短暂异常。两段的 P95 不能直接相加。</td></tr>
+<tr><td>P50 / P95 / P99</td><td>对成功耗时排序，取达到 50%、95%、99% 的样本值。P50 反映典型延迟，P99 对偶发停顿更敏感。失败不进入分位数，全部失败时显示「—」。样本少时 P99 接近最大值。</td></tr>
+<tr><td>抖动</td><td>相邻成功回包 RTT 之差的绝对值平均数。持续升高说明时延变化较大。少于两个成功样本时没有有效抖动。</td></tr>
+<tr><td>超时 / 样本、失败</td><td>超时属于失败。失败还包括拒绝连接、协商错误、断开及校验错误。样本成功率为成功次数除以总次数。TCP 超时可能包含重传和排队，不能换算成网络丢包率。</td></tr>
+<tr><td>UDP 往返丢包估计</td><td>已发出且到期限仍未收到有效回声的包数，除以已结算的发送包数。排除协商失败。可能是去程或回程丢失，也可能只是迟到。迟到不撤销超时，重复包不增加成功数。乱序表示收到较高序号后才收到较低序号。</td></tr>
+<tr><td>大包失败</td><td>每 60 个 UDP 包中有一个 1200 字节探测包。若小包正常而大包频繁失败，检查路径 MTU、分片和转发限制。自定义载荷为 1200 时全部计作大包。</td></tr>
+<tr><td>新连接首包</td><td>每 10 秒另建 TCP 连接，计入协商、开流、首个 Echo 回包。端到端长连接默认每 60 秒轮换，轮换时的样本也含建连时间。首包慢而持续回声正常时优先检查连接建立。</td></tr>
+<tr><td>最大写耗时 / 在途</td><td>写入调用耗时峰值和当前最早等待中的探测已等待多久。持续等待超过慢阈值时显示「等待回包」，最终以回包或超时为准。</td></tr>
+<tr><td>HTTPS / DNS</td><td>HTTPS 展示所属路由入口最近一轮下载结果及最近 20 个有效轮次的不良次数。DNS 每 30 秒通过 UDP 代理查询一次 A 记录，校验响应、问题与回答。它们包含出口之后的耗时。</td></tr>
+</tbody></table>
+<h3>卡顿如何合并</h3>
+<p>基准取近 10 分钟正常 RTT 的中位数，每 10 秒更新。慢阈值取 <code>3 × 基准</code> 和 <code>基准 + 200 ms</code> 中较大者，严重阈值取 <code>5 × 基准</code> 和 <code>1000 ms</code> 中较大者。没有基准时先识别失败和至少 1 秒的响应。</p>
+<p>连续慢响应或失败合成一次卡顿，从首个异常请求发出算到恢复样本返回。严重次数包含失败。实时累计按窗口内样本估计，正在持续的事件统计到最近结算点。低频首包、DNS 的事件时长会受采样间隔影响，不能当作精确断网时长。</p>
+<p>近 5 分钟出现过卡顿会显示「有波动」。连续失败 3 次显示「连续失败」。最后一条 Echo 样本超过 45 秒显示「样本过期」。状态用于读图，路由决策另有条件。</p></section>
+<section id="locate"><h2><span>03</span>按同一时刻交叉排查</h2>
+<table><thead><tr><th>观察到的现象</th><th>下一步</th></tr></thead><tbody>
+<tr><td>本地单跳和两种端到端都慢</td><td>先查入口到第一跳的网络和机器负载。再比较其他共用第一跳的隧道。</td></tr>
+<tr><td>本地正常，下游单跳慢</td><td>重点查中转至出口。确认下游样本时间有效，排除节点时钟偏差。</td></tr>
+<tr><td>仅 TCP 卡顿</td><td>比较首包与持续 Echo，检查 Mux 连接池、写入阻塞、重传或出口 TCP 服务。</td></tr>
+<tr><td>仅 UDP 异常</td><td>先核对 ASSOCIATE 返回的监听地址、认证和目标端口，再检查连续超时、乱序及大包失败。</td></tr>
+<tr><td>Echo 正常，HTTPS 或 DNS 慢</td><td>核查出口网络、解析服务及目标站点。多线路同时失败时，先排除共同目标异常。</td></tr>
+<tr><td>单跳正常，端到端慢</td><td>检查中转转发、连接池、出口代理和 Echo 进程。不同探测的采样时刻不同，不能排除单跳恰好漏采。</td></tr>
+</tbody></table></section>
+<section id="setup"><h2><span>04</span>在现有隧道上开启</h2>
+<p>进入「隧道管理 → 编辑 → 链路质量」。保存会重建该隧道，安排在合适的维护时段。配置随 <code>.tun</code> 保存，分组只用于筛选。新功能默认关闭。</p>
+<ol><li><strong>出口准备。</strong>在最终出口的「内置服务」中确认 Echo 同时监听 TCP、UDP。建议绑定 <code>127.0.0.1:8082</code>，按实际端口填写，无须对公网开放。</li>
+<li><strong>TCP。</strong>编辑明文、无入口帧头的 socks5x 成员，打开端到端 Echo，目标填出口回环地址。普通 TCP 转发仅对专用回声线路勾选确认。</li>
+<li><strong>UDP。</strong>在实际 UDP 隧道里打开 Echo，填关联的 SOCKS5 成员名和出口 Echo 地址。控制连接使用该成员的认证，协商返回的 UDP 地址必须落在本隧道监听上。多个成员共用 UDP 监听时只需配置一次。可填允许访问的 DNS 服务器 IP 和端口，以及查询域名。</li>
+<li><strong>频率。</strong>默认 500 ms 一次、超时 3000 ms、载荷 64 字节。普通 UDP 回声转发无需关联成员，确认目标为专用 Echo 后启用。</li></ol>
+<p class="warn">不要对数据库、游戏、HTTP 等普通服务端口发送裸 Echo。SOCKS5 的目标由出口解析，普通转发沿已有固定目标走。探测会计入隧道连接和流量。</p>
+<h3>分段诊断需要额外配置</h3>
+<p>TCP 使用已有帧头单跳记录。UDP 要求相邻两端升级，使用匹配的 GCM 密钥，时钟偏差不超过 60 秒。先在接收端开启「响应上游 UDP 单跳探测」，再在发送端开启「向下一跳发送 UDP 单跳探测」。中转节点可同时收发。每 2 秒探测一次，超时 1.5 秒。</p>
+<p>要从入口查看中转机的下一段，给两端进程设置相同的随机令牌 <code>GOTUN_HOP_TOKEN</code>，至少 24 个字符。在入口设置 <code>GOTUN_HOP_RELAY</code> 为中转机管理服务的 HTTPS 根地址，或经受控本地转发的回环 HTTP 地址。进程重新加载环境后，在入口隧道填写别名 <code>RELAY</code> 和中转机上的下游隧道名。</p>
+<p>下游专用接口 <code>GET /api/link/hop</code> 只返回单跳样本，不接受管理密码。令牌不放入隧道配置。限制接口访问来源并校验证书。下游取数失败或过期只提示无数据，不计作业务失败。</p></section>
+<section id="policy"><h2><span>05</span>选路评估与回退</h2>
+<p>打开「智能路由 · 入口 → 编辑」，选择「质量优先」。建议先在「链路评估」选<strong>观察</strong>，对照「线路质量 → 选路评估」和入口的实际切换记录，确认建议可靠后再选<strong>自动</strong>。</p>
+<table><tbody><tr><td>关闭</td><td>沿用原 HTTPS 质量优先规则。优先级策略也保持原有逻辑。</td></tr>
+<tr><td>观察</td><td>记录当前成员、建议成员、各自代价和原因。实际切换仍由原有规则决定，观察期间也可能发生 HTTPS 故障转移。</td></tr>
+<tr><td>自动</td><td>每轮 HTTPS 探测结束时比较。TCP 连续故障转移优先，允许绕过冷却。共同失败时保留当前选择。缺少足够链路样本时 TCP 沿用原 HTTPS 规则。</td></tr>
+<tr><td>独立评估 UDP</td><td>按成员实际通告匹配本机 UDP 隧道。仅用于认证一致、可匹配的成员。自动模式只改变新 SOCKS5 UDP 会话的通告，已有会话不迁移。无有效选择时跟随 TCP 成员。</td></tr></tbody></table>
+<h3>为什么建议切换</h3>
+<p>近 5 分钟内至少 12 个样本，覆盖至少 60 秒，最新样本距评估不超过 25 秒。当前与备用须有可比较数据。备用最新回声成功且失败比例低于 10%，TCP 还需达到入口的连续正常次数。代价越低越好，改善至少 5 分并满足冷却时间才切换。</p>
+<pre>基础代价 = 100 × 失败比例
+         + 50 × 卡顿时间占比（上限 100%）
+         + min(10, 卡顿次数)
+         + min(10, P95 毫秒数 ÷ 200)
+TCP 代价 = 基础代价 + 30 × HTTPS 不良比例
+UDP 代价 = 基础代价</pre>
+<p>例：当前 13.6 分，备用 7.9 分，差 5.7 分。观察模式仅给出建议。自动模式下还要满足备用健康和冷却条件。代价是选路比较值，不能解读成丢包率。DNS、远端取数和单跳结果用于诊断。</p>
+<p class="warn">遇到误切换，先将「链路评估」改回观察或关闭并保存，核对原 HTTPS 策略和首选成员。保存会重新开始收集入口窗口。无需删除隧道或清空历史。</p></section>
+<section id="history"><h2><span>06</span>历史、刷新与保留</h2>
+<p>页面可每 10 秒刷新近况、10 分钟和 1 小时趋势。更长时间范围使用「刷新」或重新选择范围。关闭页面后后台仍然采样。</p>
+<ul><li>内存逐次样本最多保留 30 分钟，重启或重建后重新收集。高频探测的 10 秒聚合保留 7 天，分钟聚合、事件及选路评估保留 30 天。旧的帧与 HTTPS 逐次历史保留 7 天。</li>
+<li>时间轴每格显示格内最高的桶 P95，HTTPS 显示最慢请求。首个桶会在下一桶有样本时写入。卡顿事件按结束时间筛选，每条隧道最多展示最近 100 条，每个入口展示最近 100 条评估和 100 条实际 TCP 首选变化。一次自动选路可能同时出现「采纳建议」与「实际首选变化」，统计实际切换时只数后者，并排除首次选中。UDP 采纳建议只改变新会话的通告选择。</li>
+<li>历史随 UUID 关联。改名保留记录，但关联的 SOCKS5 成员名和下游隧道名需要同步核对。不要仅凭少数回声或单次自动切换判断长期效果。</li></ul></section>
+</main><footer>gotun　·　线路质量指标说明书　·　可离线阅读或打印</footer></body></html>

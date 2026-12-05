@@ -39,9 +39,9 @@ func startUDPEcho(address string) (*udpEchoServer, error) {
 
 			log := logrus.WithFields(logrus.Fields{
 				"address": addr,
-				"data":    string(data[:n]),
+				"bytes":   n,
 			})
-			log.Info("echoserver udp receive")
+			log.Debug("收到 UDP 回声请求")
 			_, err = listen.WriteToUDP(data[:n], addr)
 			if err != nil {
 				log.WithError(err).Error("write to udp")

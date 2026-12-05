@@ -47,12 +47,12 @@ func startTCPEcho(addr string) (*tcpEchoServer, error) {
 						if err != io.EOF {
 							log.WithError(err).Error("read from tcp")
 						} else {
-							log.WithError(err).Info("read from tcp")
+							log.Debug("TCP 回声连接已关闭")
 						}
 						return
 					}
 
-					log.WithField("data", string(buf[0:n])).Info("echoserver tcp receive")
+					log.WithField("bytes", n).Debug("收到 TCP 回声请求")
 					conn.Write(buf[0:n])
 				}
 

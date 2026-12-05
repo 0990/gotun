@@ -94,6 +94,9 @@
             <button class="g-tools-button" @click="toolsModal = true" aria-haspopup="dialog">
                 <g-icon name="activity"></g-icon>检测工具
             </button>
+            <button class="g-tools-button g-toolbar-refresh" @click="refreshProbeList" :disabled="listLoading" aria-label="刷新列表" title="刷新列表">
+                <g-icon name="refresh"></g-icon>
+            </button>
         </g-list-toolbar>
         <section class="g-panel" aria-label="隧道列表">
             <g-list-feedback
@@ -839,6 +842,7 @@ module.exports = {
                 out_crypt_mode: row.out_crypt_mode,
                 out_crypt_key: row.out_crypt_key,
                 out_extend: row.out_extend,
+                probe: row.probe,
             };
             this.axios
                 .post("/api/tunnel/import", JSON.stringify(payload), {

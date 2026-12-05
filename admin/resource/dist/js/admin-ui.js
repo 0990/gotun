@@ -442,10 +442,8 @@
         },
         created: function () {
             this.loadProbeOverview();
-            this.probeOverviewTimer = setInterval(this.loadProbeOverview, 10000);
         },
         beforeDestroy: function () {
-            clearInterval(this.probeOverviewTimer);
             this.probeOverviewRequestId++;
         },
         methods: {

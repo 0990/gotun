@@ -62,6 +62,10 @@ func Register(assets embed.FS, listen string, mgr *tun.Manager, svcMgr *service.
 	protected("/render", renderWithAssets(assets))
 	// ----Route-begin----
 
+	protected("GET /api/link/list", tunnel.Links(mgr))
+	protected("GET /api/link/history", tunnel.LinkHistory(mgr))
+	protected("GET /api/link/decisions", tunnel.LinkDecisions(mgr))
+	h.HandleFunc("GET /api/link/hop", tunnel.LinkHop(mgr))
 	// Route tag tunnel
 	protected("/api/tunnel/list", tunnel.List(mgr, version))
 	protected("/api/tunnel/delete", tunnel.Delete(mgr))

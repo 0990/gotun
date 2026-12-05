@@ -144,6 +144,8 @@
                 <dl>
                     <dt>优先级故障转移</dt>
                     <dd>按成员顺序选路。高优先级线路达到连续正常次数，且切换冷却结束时回切。</dd>
+                    <dt>链路评估</dt>
+                    <dd>观察只记录建议。自动模式在样本充足时按链路代价切换。可单独评估新 UDP 会话，详见「线路质量」中的选路评估。</dd>
                     <dt>质量优先</dt>
                     <dd>双方收满 20 次有效探测后，备用的慢或失败至少少 3 次、连续失败数为 0，且切换冷却结束时切换。质量持平时维持当前首选。</dd>
                 </dl>
@@ -186,6 +188,15 @@
                         <div v-for="warning in editModalData.probe_warnings" :key="warning">{{ warning }}</div>
                     </div>
                 </i-form-item>
+                <i-form-item v-if="editModalData.policy === 'quality'" label="链路评估">
+                    <i-select v-model="editModalData.quality.link_mode" aria-label="链路评估">
+                        <i-option value="off">关闭 · 仅 HTTPS</i-option>
+                        <i-option value="observe">观察 · 记录建议</i-option>
+                        <i-option value="auto">自动 · 参与切换</i-option>
+                    </i-select>
+                    <label v-if="editModalData.quality.link_mode !== 'off'"><input type="checkbox" v-model="editModalData.quality.independent_udp"> 独立评估 UDP 新会话</label>
+                    <div class="g-form-note">观察时保留原 HTTPS 选路。自动模式按近 5 分钟失败、卡顿、P95 与业务结果择优。<a href="/link-guide.html#policy" target="_blank" rel="noopener">查看规则</a></div>
+                </i-form-item>
                 <fieldset class="g-route-thresholds">
                     <legend>切换阈值</legend>
                     <div class="g-route-threshold-grid">
@@ -200,6 +211,7 @@
                     </div>
                     <div class="g-form-note">故障转移可绕过冷却。回切和质量切换的冷却可设为 0 秒。</div>
                     <div class="g-form-note" v-if="editModalData.policy === 'priority'">高优先级连续正常 {{ editModalData.quality.recovery_successes }} 次且冷却结束后回切。</div>
+                    <div class="g-form-note" v-else-if="editModalData.quality.link_mode === 'auto'">双方具备新鲜样本后，备用代价至少低 5 分才切换。样本不足时退回原 HTTPS 策略。</div>
                     <div class="g-form-note" v-else>择优需双方各收满 20 次有效探测，备用不良至少少 3 次、连续失败数为 0，且冷却结束。</div>
                 </fieldset>
                 <template>
@@ -294,6 +306,7 @@ module.exports = {
         defaultQuality: function (value) {
             const saved = value || {};
             return Object.assign({ download_url: "https://speed.cloudflare.com/__down?bytes=16384", connectivity_url: "https://www.gstatic.com/generate_204", download_status: 200, connectivity_status: 204, download_bytes: 16384, interval_sec: 30, timeout_ms: 5000, normal_ms: 2000 }, saved, {
+                link_mode: saved.link_mode || "off", independent_udp: !!saved.independent_udp,
                 failover_failures: saved.failover_failures || 2,
                 recovery_successes: saved.recovery_successes || 2,
                 switch_cooldown_sec: saved.switch_cooldown_sec ?? 60,
@@ -301,6 +314,7 @@ module.exports = {
         },
         policyLabel: function (row) {
             if (row.probe_mode === "legacy_frame") return "优先级故障转移（旧版单跳探测）";
+            if (row.quality && row.quality.link_mode) return row.quality.link_mode === "auto" ? "链路评估 · 自动" : "链路评估 · 观察";
             return row.policy === "quality" ? "完整链路质量选路" : "优先级故障转移（完整链路）";
         },
         memberStatus: function (row, name) {
@@ -354,7 +368,12 @@ module.exports = {
                 return;
             }
             const { listen, members, policy } = this.editModalData;
-            return this.saveForm({ listen, members, policy, quality });
+            const config = Object.assign({}, quality);
+            if (policy !== "quality" || config.link_mode === "off") {
+                delete config.link_mode;
+                delete config.independent_udp;
+            }
+            return this.saveForm({ listen, members, policy, quality: config });
         },
     },
 };

@@ -167,6 +167,11 @@ func (s *routeService) handleInputConn(src net.Conn) {
 	defer src.Close()
 
 	err := s.selector.tryForward(func(svc Service) (bool, error) {
+		if q := s.selector.quality; q != nil && q.cfg.Quality.LinkMode == "auto" && q.cfg.Quality.IndependentUDP {
+			if q.forwardWithUDP(src, svc) {
+				return true, nil
+			}
+		}
 		_, addr, err := parseProtocol(svc.Cfg().Input)
 		if err != nil {
 			return false, err

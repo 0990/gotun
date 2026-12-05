@@ -141,6 +141,7 @@ func SetDisabled(mgr *tun.Manager) func(http.ResponseWriter, *http.Request) {
 
 func Model2Config(ls *model.Tunnel) (*tun.Config, error) {
 	return &tun.Config{
+		Probe:         ls.Probe,
 		UUID:          ls.UUID,
 		Name:          ls.Name,
 		Disabled:      ls.Disabled,
@@ -160,6 +161,7 @@ func Model2Config(ls *model.Tunnel) (*tun.Config, error) {
 
 func Config2Model(ls tun.Config) model.Tunnel {
 	return model.Tunnel{
+		Probe:         ls.Probe,
 		UUID:          ls.UUID,
 		Name:          ls.Name,
 		Disabled:      ls.Disabled,

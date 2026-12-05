@@ -20,6 +20,8 @@ const (
 
 // RouteQualityConfig 控制完整业务路径探测与切换。字节数是未压缩响应正文长度。
 type RouteQualityConfig struct {
+	LinkMode           string `json:"link_mode,omitempty"`
+	IndependentUDP     bool   `json:"independent_udp,omitempty"`
 	DownloadURL        string `json:"download_url"`
 	ConnectivityURL    string `json:"connectivity_url"`
 	DownloadStatus     int    `json:"download_status"`
@@ -51,6 +53,12 @@ func (c *RouteQualityConfig) normalize() {
 }
 
 func (c RouteQualityConfig) validate() error {
+	if c.LinkMode != "" && c.LinkMode != "observe" && c.LinkMode != "auto" {
+		return errors.New("未知链路选路模式")
+	}
+	if c.LinkMode == "" && c.IndependentUDP {
+		return errors.New("独立 UDP 选路须开启链路评估")
+	}
 	for _, target := range []string{c.DownloadURL, c.ConnectivityURL} {
 		u, err := url.Parse(target)
 		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {

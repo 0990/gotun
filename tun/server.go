@@ -10,6 +10,7 @@ import (
 )
 
 type Server struct {
+	links *linkMonitor
 	input input
 	StatusX
 	outputService
@@ -58,6 +59,19 @@ func (s *Server) Run() error {
 	if err := s.runForwarder(s.input, s.output, s.handleInputStream); err != nil {
 		return err
 	}
+	if s.links != nil {
+		if ready := s.links.mgr.linkReady; ready != nil {
+			go func() {
+				select {
+				case <-ready:
+					s.links.start()
+				case <-s.links.ctx.Done():
+				}
+			}()
+		} else {
+			s.links.start()
+		}
+	}
 	s.startProbe()
 	return nil
 }
@@ -77,6 +91,9 @@ func (s *StatusX) runForwarder(in input, out output, handle func(core.IStream)) 
 }
 
 func (s *Server) Close() error {
+	if s.links != nil {
+		s.links.close()
+	}
 	s.input.Close()
 	s.closeOutput()
 	return nil

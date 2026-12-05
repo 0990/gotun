@@ -60,6 +60,32 @@
                     </label>
                 </div>
             </details>
+            <details class="lq-settings" :open="!!(form.probe.enabled || form.probe.udp_hop || form.probe.hop_reply || form.probe.remote_node)">
+                <summary>链路质量 · 端到端与单跳探测</summary>
+                <div class="g-form-note">探测使用真实业务入口，会产生少量流量。只向受控 Echo 服务发送。<a href="/link-guide.html#setup" target="_blank" rel="noopener">配置说明</a></div>
+                <div class="g-form-grid">
+                    <label class="g-field"><span>分组（可选）</span><i-input v-model="form.probe.group" placeholder="同线路可填相同名称"></i-input></label>
+                    <label class="g-field"><span>端到端 Echo</span><i-switch v-model="form.probe.enabled"></i-switch></label>
+                    <template v-if="form.probe.enabled">
+                        <label v-if="form.in_proto === 'udp'" class="g-field"><span>关联 SOCKS5 成员名</span><i-input v-model="form.probe.socks_member" placeholder="普通 UDP 回声转发留空"></i-input></label>
+                        <label v-if="form.in_proto === 'socks5x' || (form.in_proto === 'udp' && form.probe.socks_member)" class="g-field"><span>出口 Echo 目标</span><i-input v-model="form.probe.target" placeholder="127.0.0.1:8082"></i-input></label>
+                        <label v-else class="g-field"><span>普通 TCP / UDP 转发</span><div><input type="checkbox" v-model="form.probe.echo_only"> 已确认最终目标是专用 Echo 服务</div></label>
+                        <label class="g-field" v-for="item in probeFields" :key="item[0]"><span>{{ item[1] }}</span>
+                            <input class="ivu-input" type="number" :aria-label="item[1]" v-model.number="form.probe[item[0]]" :min="item[2]" :max="item[3]">
+                        </label>
+                        <label class="g-field" v-if="form.in_proto !== 'udp'"><span>TCP 长连接轮换（秒）</span><input class="ivu-input" type="number" min="10" max="3600" v-model.number="form.probe.tcp_reconnect_sec"></label>
+                        <template v-if="form.in_proto === 'udp' && form.probe.socks_member">
+                            <label class="g-field"><span>DNS 服务器（可选）</span><i-input v-model="form.probe.dns" placeholder="IP:53，留空关闭"></i-input></label>
+                            <label class="g-field"><span>DNS 查询名</span><i-input v-model="form.probe.dns_name" placeholder="example.com"></i-input></label>
+                        </template>
+                    </template>
+                    <label class="g-field" v-if="form.out_proto === 'udp'"><span>向下一跳发送 UDP 单跳探测</span><i-switch v-model="form.probe.udp_hop"></i-switch></label>
+                    <label class="g-field" v-if="form.in_proto === 'udp'"><span>响应上游 UDP 单跳探测</span><i-switch v-model="form.probe.hop_reply"></i-switch></label>
+                    <label class="g-field"><span>下游节点别名（可选）</span><i-input v-model="form.probe.remote_node" placeholder="如 RELAY"></i-input></label>
+                    <label class="g-field"><span>下游隧道名</span><i-input v-model="form.probe.remote_tunnel" placeholder="与别名同时填写"></i-input></label>
+                </div>
+                <div class="g-form-note">UDP 单跳要求两端使用 GCM，请先启用下一跳应答。下游汇总需在服务器配置节点地址和令牌。</div>
+            </details>
             <div class="g-form-footer">
                 <button type="button" class="g-btn" @click="goBack">取消</button
                 ><button type="submit" class="g-btn primary" :disabled="saving">
@@ -76,6 +102,7 @@ function toForm(source) {
     const input = helper.splitEndpoint(source.input, "tcp");
     const output = helper.splitEndpoint(source.output, "tcp");
     return {
+        probe: Object.assign({ enabled:false, group:"", target:"", socks_member:"", echo_only:false, interval_ms:500, timeout_ms:3000, payload_size:64, tcp_reconnect_sec:60, udp_hop:false, hop_reply:false, dns:"", dns_name:"", remote_node:"", remote_tunnel:"" }, source.probe || {}),
         uuid: String(source.uuid || ""),
         name: String(source.name || ""),
         disabled: !!source.disabled,
@@ -101,6 +128,7 @@ module.exports = {
     data() {
         return {
             helper,
+            probeFields: [["interval_ms", "回声间隔（毫秒）", 100, 10000], ["timeout_ms", "回声超时（毫秒）", 100, 30000], ["payload_size", "回声载荷（字节）", 24, 1200]],
             sides: [
                 { id: "in", label: "入口", title: "监听入口", address: "监听地址", options: helper.inputProtoOptions, crypt: "in_decrypt", modeLabel: "入口解密模式" },
                 { id: "out", label: "出口", title: "转发出口", address: "目标地址", options: helper.outputProtoOptions, crypt: "out_crypt", modeLabel: "出口加密模式" },
@@ -130,6 +158,13 @@ module.exports = {
         buildPayload() {
             const { in_proto, in_addr, out_proto, out_addr, ...payload } = this.form;
             if (this.creating) delete payload.uuid;
+            const p = payload.probe = Object.assign({}, this.form.probe);
+            if (in_proto !== "udp") { p.socks_member = ""; p.hop_reply = false; }
+            if (out_proto !== "udp") p.udp_hop = false;
+            if (!p.socks_member) { p.dns = ""; p.dns_name = ""; }
+            if (in_proto !== "socks5x" && !p.socks_member) p.target = "";
+            else p.echo_only = false;
+            if (!p.enabled && !p.group && !p.udp_hop && !p.hop_reply && !p.remote_node && !p.remote_tunnel && !p.target && !p.socks_member && !p.echo_only) delete payload.probe;
             payload.input = helper.buildEndpoint(in_proto, in_addr);
             payload.output = helper.buildEndpoint(out_proto, out_addr);
             return payload;
@@ -188,3 +223,8 @@ module.exports = {
     },
 };
 </script>
+<style>
+.lq-settings { margin: 18px 0; padding: 14px 16px; border: 1px solid var(--g-line); border-radius: 10px; }
+.lq-settings summary { cursor:pointer; font-weight:600; }
+.lq-settings .g-form-note { margin:12px 0; }
+</style>
