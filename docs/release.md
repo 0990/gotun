@@ -26,34 +26,23 @@ git push --atomic origin master refs/tags/v0.3.5
 ## 通过 Tailscale SSH 部署
 
 在 **Actions → Deploy → Run workflow** 中用 `master` 上的工作流，填写要构建的
-`ref`（分支或标签）。`online_targets` 默认是 `["HK","SG"]`，填 `["HK"]` 只更新
-HK，填 `[]` 只构建 Linux amd64 二进制。
+`ref`（分支或标签）。`online_targets` 留空会部署所有已配置的服务器。
+也可以填其中的服务器名，多个名称用逗号分隔。填 `[]` 只构建 Linux amd64 二进制。
 
 在仓库的 **Settings → Secrets and variables → Actions** 添加以下 Secrets。
 
 | Secret | 值 |
 | --- | --- |
-| `GOTUN_DEPLOY_TARGETS` | 部署目标配置，见下方 JSON |
+| `GOTUN_DEPLOY_TARGETS` | 逗号分隔的 MagicDNS 名称或 Tailscale IP，例如 `server-a,server-b` |
 | `TS_OAUTH_CLIENT_ID` | Tailscale 联合 OIDC 身份的 Client ID |
 | `TS_AUDIENCE` | 同一身份的 Audience |
 
-```json
-{
-  "HK": { "host": "hk.example.ts.net" },
-  "SG": { "host": "sg.example.ts.net" },
-  "SG_TEST": {
-    "host": "sg.example.ts.net",
-    "user": "root",
-    "service": "gotun-test.service",
-    "install_dir": "/data/gotun-test"
-  }
-}
-```
-
-将示例主机名替换为目标机器的 MagicDNS 名称或 Tailscale IP。每个目标的
-`user`、`service`、`install_dir` 分别默认是 `root`、`gotun.service`、
-`/data/gotun`。自定义实例的 systemd 单元应运行该安装目录下已有的 `gotun`
-二进制。登录用户需要能写入安装目录并执行 systemd 重启。
+默认以 `root` 登录，更新 `/data/gotun/gotun`，重启 `gotun.service`。
+需要为某台服务器自定义登录用户、服务名或安装目录时，可以在 Secret 中使用 JSON
+对象，为每个目标指定 `host`，并按需填写 `user`、`service`、`install_dir`。
+例如 `{"test":{"host":"server-b","service":"gotun-test.service","install_dir":"/data/gotun-test"}}`，
+运行时在 `online_targets` 填 `test`。自定义服务应运行指定目录下已有的 `gotun`，
+登录用户需要能写入该目录并重启服务。
 
 在 Tailscale 中创建带 `tag:ssh-admin`、拥有 **Auth Keys → Write** 权限的
 GitHub Actions 联合 OIDC 身份。对本仓库，Subject 填
