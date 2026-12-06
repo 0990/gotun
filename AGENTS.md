@@ -9,10 +9,9 @@
 - .claude/skills/ 与 .agents/skills/ 必须保持内容一致；新增、修改或删除任一侧 skill，必须在同一变更中镜像到另一侧。
 - 发现两侧不一致时，以最近一次有意修改的一侧为准补齐另一侧，并在提交说明中注明。
 
-## 智能选路跟踪
+## 智能选路
 
-- 继续 P5、复盘智能选路、校准链路阈值时，使用 `gotun-p5-tracking` 技能，先读取本机 `bin/p5-tracking/latest.md`（如有）。线上状态以实际采集结果为准。
-- 用户已确定探测配置随 `.tun` 保存，不新增 `.path` 文件。指标说明书位于 `admin/resource/dist/link-guide.html`。
+- 探测配置随 `.tun` 保存，不新增 `.path` 文件。指标说明书位于 `admin/resource/dist/link-guide.html`。
 
 ## 代码约定
 
