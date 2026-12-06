@@ -190,14 +190,10 @@ const server = http.createServer(async (req, res) => {
                 return json(res, { code: 200, data: { summary: tunnels[0].quality_summary, details: {} } });
             if (action === "probe_overview") {
                 if (failOverview) return json(res, { code: 500, msg: "探测图查询失败测试" });
-                const frame = Array.from({ length: 60 }, (_, index) => ({ index, status: "normal", count: 3 }));
-                frame.push({ index: 59, status: "failed", count: 1 });
-                const echo = Array.from({ length: 60 }, (_, index) => ({ index, status: "normal", count: 20 }));
-                for (const index of [13, 27, 40, 59]) {
-                    echo[index].count -= 2;
-                    echo.push({index, status: index === 13 ? "failed" : "slow", count: 2});
-                }
-                const route = Array.from({ length: 20 }, (_, index) => ({ index: index * 3 + 2, status: index > 16 ? "slow" : "normal", count: 1 }));
+                const count = kind === "route_input" ? 60 : 30;
+                const frame = Array.from({ length: count }, (_, index) => ({ index, status: "normal", count: 3 }));
+                frame.push({ index: count - 1, status: "failed", count: 1 });
+                const route = Array.from({ length: count / 3 }, (_, index) => ({ index: index * 3 + 2, status: index > count / 3 - 4 ? "slow" : "normal", count: 1 }));
                 if (kind === "route_input") return json(res, { code: 200, data: {
                     since_ms: overviewStart, until_ms: overviewStart + 600000, step_ms: 10000,
                     entries: {
@@ -214,10 +210,15 @@ const server = http.createServer(async (req, res) => {
                         legacy: { current: primaryMemberName, frame: [], route: [], segments: [], switches: [] },
                     },
                 } });
+                const echo = Array.from({ length: count }, (_, index) => ({ index, status: "normal", count: 20 }));
+                for (const index of [5, 13, 21, 29]) {
+                    echo[index].count -= 2;
+                    echo.push({index, status: index === 13 ? "failed" : "slow", count: 2});
+                }
                 return json(res, { code: 200, data: {
-                    since_ms: overviewStart, until_ms: overviewStart + 600000, step_ms: 10000,
+                    since_ms: overviewStart, until_ms: overviewStart + 300000, step_ms: 10000,
                     tunnels: { a: { frame, route, echo,
-                        echo_stats: {at:overviewStart+599600,count:599,failed:2,stalls:4,p95:418}, entrances: ["socks5-in", "socks5-backup"] }, b: { entrances: ["socks5-in"] } },
+                        echo_stats: {at:overviewStart+299600,count:599,failed:2,stalls:4,p95:418}, entrances: ["socks5-in", "socks5-backup"] }, b: { entrances: ["socks5-in"] } },
                 } });
             }
             if (action === "probe_history") {
@@ -535,17 +536,35 @@ async function main() {
         await echoTrack.waitFor();
         assert.match(await overview.locator(".g-echo-metrics").innerText(), /418 ms/);
         assert.match(await overview.locator(".g-echo-metrics").innerText(), /2\/599/);
+        const echoCenters = await overview.locator(".g-echo-summary > strong, .g-echo-metrics > span, .g-echo-summary > a")
+            .evaluateAll(items => items.map(item => {
+                const box = item.getBoundingClientRect();
+                return box.y + box.height / 2;
+            }));
+        assert.equal(echoCenters.length, 5);
+        assert.ok(Math.max(...echoCenters) - Math.min(...echoCenters) < 2, "桌面端 Echo 标题、三项指标和质量详情应在同一行");
         assert.equal(await page.locator(".g-nav-link").count(),4);
         assert.equal(await overview.getByText("Echo 端到端",{exact:true}).count(),1);
         assert.equal(await overview.getByText("HTTPS 探测",{exact:false}).count(),1);
         assert.equal((await echoTrack.boundingBox()).x,(await frameTrack.boundingBox()).x);
         assert.equal(await overview.locator(".g-probe-source").textContent(), "2 个入口");
-        assert.deepEqual(await overview.locator(".g-probe-ticks span").allTextContents(), ["11:34", "11:39", "11:44"]);
+        assert.deepEqual(await overview.locator(".g-probe-ticks span").allTextContents(), ["11:34:00", "11:36:30", "11:39:00"]);
+        await page.getByRole("columnheader", { name: "探测状态 · 近 5 分钟" }).waitFor();
+        await overview.getByText("Echo", { exact: true }).waitFor();
+        assert.equal(await echoTrack.evaluate(el => getComputedStyle(el).getPropertyValue("--g-probe-count").trim()), "30");
+        await page.getByRole("button", { name: "探测图例", exact: true }).click();
+        await modal().getByText("最近 5 分钟 · 北京时间 · 每格 10 秒", { exact: true }).waitFor();
+        await closeProbe();
         const frameBox = await frameTrack.boundingBox(), routeBox = await routeTrack.boundingBox();
         assert.ok(frameBox.x === routeBox.x && frameBox.y < routeBox.y, "两个探测图应在同一列上下对齐");
         assert.match(await frameTrack.evaluate(el => getComputedStyle(el).backgroundImage), /rgb\(196, 72, 85\)/);
         assert.match(await routeTrack.evaluate(el => getComputedStyle(el).backgroundImage), /rgb\(187, 121, 28\)/);
         await frameTrack.focus();
+        await overview.getByText(/11:38:50 – 11:39:00/).waitFor();
+        assert.ok(Math.abs((await frameTrack.locator(".g-probe-marker").boundingBox()).width * 30 - frameBox.width) < 1);
+        await frameTrack.press("ArrowLeft");
+        await overview.getByText(/11:38:40 – 11:38:50/).waitFor();
+        await frameTrack.press("ArrowRight");
         await overview.locator(".g-probe-tooltip").getByText("慢 2 次", { exact: true }).waitFor();
         await overview.locator(".g-probe-tooltip").getByText("失败 1 次", { exact: true }).waitFor();
         await overview.locator(".g-probe-tooltip").getByText("正常 3 次", { exact: true }).waitFor();

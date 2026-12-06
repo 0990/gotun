@@ -169,6 +169,7 @@
                 </i-modal>`,
         },
         "g-probe-legend": {
+            props: { minutes: { type: Number, default: 10 } },
             data: function () {
                 return {
                     visible: false,
@@ -182,7 +183,7 @@
                     </button>
                     <i-modal v-model="visible" title="探测图例" :width="420" class-name="g-dialog" footer-hide>
                         <div class="g-probe-key">
-                            <strong>最近 10 分钟 · 北京时间 · 每格 10 秒</strong>
+                            <strong>最近 {{ minutes }} 分钟 · 北京时间 · 每格 10 秒</strong>
                             <ul aria-label="探测状态图例">
                                 <li v-for="[id, label] in statuses" :key="id"><i class="g-probe-swatch" :class="'g-probe-color-' + id"></i>{{ label }}</li>
                             </ul>

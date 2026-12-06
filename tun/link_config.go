@@ -21,6 +21,7 @@ type LinkConfig struct {
 	Group           string `json:"group,omitempty"`
 	Target          string `json:"target,omitempty"`
 	SocksMember     string `json:"socks_member,omitempty"`
+	HTTPConnect     bool   `json:"http_connect,omitempty"`
 	EchoOnly        bool   `json:"echo_only,omitempty"`
 	IntervalMS      int    `json:"interval_ms,omitempty"`
 	TimeoutMS       int    `json:"timeout_ms,omitempty"`
@@ -112,7 +113,10 @@ func (c Config) validateLink() error {
 	if p.SocksMember != "" && in != UDP {
 		return errors.New("仅 UDP 入口可以关联 SOCKS5 成员")
 	}
-	if in == Socks5X || p.SocksMember != "" {
+	if p.HTTPConnect && (in != TCP || p.EchoOnly) {
+		return errors.New("HTTP CONNECT 仅适用于 TCP 入口，不能同时选择专用 Echo 转发")
+	}
+	if in == Socks5X || p.SocksMember != "" || p.HTTPConnect {
 		a, err := netip.ParseAddrPort(p.Target)
 		if err != nil || a.Port() == 0 || a.Addr().Zone() != "" {
 			return errors.New("请填写出口 Echo IP:端口，IPv6 使用方括号")

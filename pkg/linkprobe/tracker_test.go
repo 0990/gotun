@@ -7,6 +7,19 @@ import (
 	"time"
 )
 
+func TestWindowStatsExcludesUnfinishedBucket(t *testing.T) {
+	until := time.Unix(1800000000, 0)
+	since := until.Add(-5 * time.Minute)
+	var tr Tracker
+	tr.Add(Sample{At: since.Add(-time.Millisecond), Error: "窗口之前"})
+	tr.Add(Sample{At: since, RTT: 100 * time.Millisecond})
+	tr.Add(Sample{At: until.Add(-time.Millisecond), RTT: 162 * time.Millisecond})
+	tr.Add(Sample{At: until, Error: "当前时段尚未结束"})
+	if s := tr.WindowStats(since, until); s.Count != 2 || s.Failed != 0 || s.Stalls != 0 || s.P95 != 162 {
+		t.Fatalf("列表指标应与时间图使用相同边界：%+v", s)
+	}
+}
+
 func TestWindowStallsAndBuckets(t *testing.T) {
 	now := time.Unix(1800000000, 0)
 	steps := map[int]int{}

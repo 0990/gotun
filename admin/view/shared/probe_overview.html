@@ -8,11 +8,8 @@
             </button>
         </div>
         <div v-if="tunnel" class="g-echo-summary">
-            <div class="g-echo-heading">
-                <strong v-if="probe.enabled">Echo · 近 5 分钟</strong>
-                <span v-else>Echo 未开启</span>
-                <router-link :to="{path:'/link/list',query:{uuid:tunnel.uuid}}" :aria-label="name + ' 质量详情'">质量详情 ›</router-link>
-            </div>
+            <strong v-if="probe.enabled">Echo</strong>
+            <span v-else>Echo 未开启</span>
             <div v-if="probe.enabled && echoNotice" class="g-echo-note">{{ echoNotice }}</div>
             <div v-else-if="probe.enabled" class="g-echo-metrics">
                 <span>P95 <b>{{ echo.count > echo.failed ? echo.p95 + ' ms' : '—' }}</b></span>
@@ -21,8 +18,9 @@
                 <span v-else>失败 <b :class="{'has-failure':echo.failed}">{{ echo.failed }}/{{ echo.count }}</b></span>
                 <span v-if="isUDP && echo.failed > echo.lost" class="has-failure">其他失败 {{ echo.failed - echo.lost }} 次</span>
             </div>
+            <router-link :to="{path:'/link/list',query:{uuid:tunnel.uuid}}" :aria-label="name + ' 质量详情'">质量详情 ›</router-link>
         </div>
-        <div v-if="overview && chartTracks.length" class="g-probe-pair">
+        <div v-if="overview && chartTracks.length" class="g-probe-pair" :style="{'--g-probe-count': bucketCount}">
             <template v-for="track in chartTracks">
                 <div :key="track.kind + '-label'" class="g-probe-caption">
                     {{ track.label }}
@@ -67,7 +65,6 @@
     </div>
 </template>
 <script type="text/javascript">
-const bucketCount = 60;
 // 同一格保留各状态的计数，颜色按影响最重的结果显示。
 const results = [
     { id: "failed", label: "失败" },
@@ -86,7 +83,7 @@ function trackStyle(buckets) {
     for (let index = 1; index <= buckets.length; index++) {
         if (index < buckets.length && buckets[index].color === buckets[start].color) continue;
         const color = "var(--g-probe-" + buckets[start].color + ") ";
-        stops.push(color + (start / bucketCount * 100) + "%", color + (index / bucketCount * 100) + "%");
+        stops.push(color + (start / buckets.length * 100) + "%", color + (index / buckets.length * 100) + "%");
         start = index;
     }
     return { "--g-probe-fill": "linear-gradient(to right, " + stops.join(", ") + ")" };
@@ -99,9 +96,14 @@ module.exports = {
         fullPath: { type: Boolean, default: true },
     },
     data: function () {
-        return { bucketCount, activeIndex: -1, keyboard: false, activeTrack: null };
+        return { activeIndex: -1, keyboard: false, activeTrack: null };
     },
     computed: {
+        bucketCount() {
+            if (!this.overview) return 0;
+            const { since_ms, until_ms, step_ms } = this.overview;
+            return Math.ceil((until_ms - since_ms) / step_ms);
+        },
         probe() { return (this.tunnel && this.tunnel.probe) || {}; },
         isUDP() { return this.tunnel && (this.tunnel.input || "").startsWith("udp@"); },
         echo() { return this.series && this.series.echo_stats; },
@@ -164,7 +166,7 @@ module.exports = {
                 if (this.entrances.length || series.route) tracks.push({ kind: "route", label: "HTTPS 探测" });
             }
             return tracks.map(track => {
-                const counts = Array.from({ length: bucketCount }, () => ({}));
+                const counts = Array.from({ length: this.bucketCount }, () => ({}));
                 for (const bucket of (this.series && this.series[track.kind]) || []) counts[bucket.index][bucket.status] = bucket.count;
                 const buckets = counts.map(cell => {
                     const observed = results.filter(result => cell[result.id] > 0)
@@ -186,7 +188,7 @@ module.exports = {
         },
         ticks: function () {
             const { since_ms: since, until_ms: until } = this.overview;
-            return [since, (since + until) / 2, until].map(at => timeText(at).slice(11, 16));
+            return [since, (since + until) / 2, until].map(at => timeText(at).slice(11, this.selection ? 16 : 19));
         },
         activeTime: function () {
             const [from, to] = this.activeRange;
@@ -218,7 +220,7 @@ module.exports = {
             return this.switches.filter(event => event.at_ms >= start && event.at_ms < end);
         },
         markerStyle: function () {
-            return { left: (this.activeIndex / bucketCount * 100) + "%", width: (100 / bucketCount) + "%" };
+            return { left: (this.activeIndex / this.bucketCount * 100) + "%", width: (100 / this.bucketCount) + "%" };
         },
     },
     methods: {
@@ -228,22 +230,22 @@ module.exports = {
             return Math.max(0, Math.min(100, (at - start) / (end - start) * 100));
         },
         selectBucket: function (index, keyboard) {
-            this.activeIndex = Math.max(0, Math.min(bucketCount - 1, index));
+            this.activeIndex = Math.max(0, Math.min(this.bucketCount - 1, index));
             this.keyboard = keyboard;
         },
         focusTrack: function (event) {
             this.activeTrack = event.currentTarget;
-            this.selectBucket(bucketCount - 1, true);
+            this.selectBucket(this.bucketCount - 1, true);
         },
         pointAt: function (event) {
             // 手指滑过时间图时保留页面的正常纵向滚动，点按后再打开详情。
             if (event.type === "pointermove" && event.pointerType === "touch") return;
             this.activeTrack = event.currentTarget;
             const rect = this.activeTrack.getBoundingClientRect();
-            this.selectBucket(Math.floor((event.clientX - rect.left) / rect.width * bucketCount), false);
+            this.selectBucket(Math.floor((event.clientX - rect.left) / rect.width * this.bucketCount), false);
         },
         moveBucket: function (step) {
-            this.selectBucket(this.activeIndex < 0 ? bucketCount - 1 : this.activeIndex + step, true);
+            this.selectBucket(this.activeIndex < 0 ? this.bucketCount - 1 : this.activeIndex + step, true);
         },
         clearPointer: function (event) {
             if (event.pointerType !== "touch" && !this.keyboard) this.activeIndex = -1;

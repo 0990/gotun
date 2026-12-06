@@ -55,8 +55,8 @@ func (m *Manager) RecentProbeOverview(ctx context.Context) (probehistory.Overvie
 		return probehistory.Overview{}, errors.New("探测历史尚未启用")
 	}
 	// 对齐高频探测的自然十秒桶，避免同一格中不同探测的时间边界错开。
-	now := time.Now()
-	overview, err := m.history.RecentOverview(ctx, now.Truncate(10*time.Second))
+	until := time.Now().Truncate(10 * time.Second)
+	overview, err := m.history.RecentOverview(ctx, until)
 	if err != nil {
 		return overview, err
 	}
@@ -71,7 +71,7 @@ func (m *Manager) RecentProbeOverview(ctx context.Context) (probehistory.Overvie
 				if overview.Tunnels[uuid] == nil {
 					overview.Tunnels[uuid] = &probehistory.TunnelOverview{}
 				}
-				stats := echo.Snapshot(now)
+				stats := echo.WindowStats(time.UnixMilli(overview.SinceMS), until)
 				overview.Tunnels[uuid].EchoStats = &stats
 			}
 		}

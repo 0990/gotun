@@ -165,7 +165,8 @@ func TestProbeHistoryTimelineForRouteMember(t *testing.T) {
 	}
 	request("view=timeline&route_uuid=route-a&member=legacy", 404, nil)
 
-	// 列表只聚合最近十分钟，并补充仍在配置中的入口。
+	// 列表只聚合最近五分钟，并补充仍在配置中的入口。
+	record("member-id", "", "frame", "failed", time.Now().Add(-6*time.Minute))
 	record("member-id", "route-a", "route", "failed", time.Now().Add(-time.Minute))
 	record("deleted-id", "", "frame", "normal", time.Now().Add(-time.Minute))
 	if err := w.Flush(context.Background()); err != nil {
@@ -179,6 +180,9 @@ func TestProbeHistoryTimelineForRouteMember(t *testing.T) {
 	}
 	if err := json.Unmarshal(resp.Body.Bytes(), &overview); err != nil || overview.Code != 200 {
 		t.Fatalf("列表探测图查询失败：%s %v", resp.Body.String(), err)
+	}
+	if overview.Data.UntilMS-overview.Data.SinceMS != 300000 || overview.Data.StepMS != 10000 || overview.Data.UntilMS%10000 != 0 {
+		t.Fatalf("隧道列表应显示最近 30 个完整的十秒时段：%+v", overview.Data.OverviewWindow)
 	}
 	entry := overview.Data.Tunnels["member-id"]
 	if entry == nil || len(entry.Route) != 1 || entry.Route[0].Status != "failed" || len(entry.Frame) != 0 || len(entry.Entrances) != 2 {

@@ -1,6 +1,7 @@
 package tun
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"strconv"
 	"time"
@@ -20,7 +22,15 @@ import (
 
 func (l *linkMonitor) dialTCP(ctx context.Context) (net.Conn, error) {
 	if l.proto == TCP {
-		return (&net.Dialer{}).DialContext(ctx, "tcp", l.addr)
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", l.addr)
+		if err != nil || !l.cfg.Probe.HTTPConnect {
+			return conn, err
+		}
+		if err := connectEcho(ctx, conn, l.cfg.Probe.Target); err != nil {
+			conn.Close()
+			return nil, err
+		}
+		return conn, nil
 	}
 	addr, a, err := routeQualityProxy(l.cfg)
 	if err != nil {
@@ -35,6 +45,36 @@ func (l *linkMonitor) dialTCP(ctx context.Context) (net.Conn, error) {
 		return nil, err
 	}
 	return d.(proxy.ContextDialer).DialContext(ctx, "tcp", l.cfg.Probe.Target)
+}
+
+// 目标已校验为 IP:端口。只有代理确认建立隧道后，才允许发送回声载荷。
+func connectEcho(ctx context.Context, conn net.Conn, target string) error {
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target); err != nil {
+		return fmt.Errorf("发送 HTTP CONNECT 失败: %w", err)
+	}
+	// 只解析有限长度的响应头，成功后连接由 TCP 探测器接管。
+	r := bufio.NewReader(io.LimitReader(conn, 16<<10))
+	resp, err := http.ReadResponse(r, &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("读取 HTTP CONNECT 响应失败: %w", err)
+	}
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("HTTP CONNECT 失败，响应码 %d", resp.StatusCode)
+	}
+	if r.Buffered() != 0 {
+		return errors.New("HTTP CONNECT 后收到非预期数据")
+	}
+	return conn.SetDeadline(time.Time{})
 }
 
 // 管理器在替换隧道时持有写锁并等待探测停止，读取关联成员时必须可取消。

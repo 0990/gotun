@@ -20,7 +20,7 @@ table{width:100%;font-size:15px;border-collapse:collapse;text-align:left}th,td{p
 <main>
 <nav><a href="#read">快速读图</a><a href="#metrics">指标口径</a><a href="#locate">定位卡顿</a><a href="#setup">启用探测</a><a href="#policy">选路评估</a><a href="#history">历史与限制</a></nav>
 <section id="read"><h2><span>01</span>一分钟看一次卡顿</h2>
-<ol><li>打开<strong>隧道管理</strong>。每条隧道显示近 5 分钟的 Echo 指标和近 10 分钟的时间图。看「Echo 端到端」判断中转后的质量，看「单跳帧探测」或「UDP 单跳」定位第一段，看「HTTPS 探测」或「DNS 探测」检查出口访问。未开启的 Echo 不会显示为正常。</li>
+<ol><li>打开<strong>隧道管理</strong>。Echo 指标和时间图使用相同的近 5 分钟窗口，截止到最近一个完整的 10 秒时段，共 30 格。看「Echo 端到端」判断中转后的质量，看「单跳帧探测」或「UDP 单跳」定位第一段，看「HTTPS 探测」或「DNS 探测」检查出口访问。未开启的 Echo 不会显示为正常。</li>
 <li>点该隧道的「质量详情」，先看「超时 / 样本」「卡顿 / 累计」和「最长卡顿」。再对比 P50 与 P99，判断延迟一直偏高，还是偶尔停顿。</li>
 <li>要对比多条隧道，点「隧道管理 → 质量对比」或详情里的「对比其他隧道」，最多勾选 4 条。在「同一时间轴」选择时间范围。把指针移到柱上，或在手机上轻触，核对时间、耗时和失败次数，再看下方卡顿事件。</li></ol>
 <div class="example"><small>示例数据 · 一条 UDP 隧道 · 近 5 分钟</small><div>
@@ -58,6 +58,7 @@ table{width:100%;font-size:15px;border-collapse:collapse;text-align:left}th,td{p
 <p>进入「隧道管理 → 编辑 → 链路质量」。保存会重建该隧道，安排在合适的维护时段。配置随 <code>.tun</code> 保存，分组只用于筛选。新功能默认关闭。</p>
 <ol><li><strong>出口准备。</strong>在最终出口的「内置服务」中确认 Echo 同时监听 TCP、UDP。建议绑定 <code>127.0.0.1:8082</code>，按实际端口填写，无须对公网开放。</li>
 <li><strong>TCP。</strong>编辑明文、无入口帧头的 socks5x 成员，打开端到端 Echo，目标填出口回环地址。普通 TCP 转发仅对专用回声线路勾选确认。</li>
+<li><strong>HTTP 代理。</strong>若明文 TCP 入口转发到支持免认证 CONNECT 的 HTTP 代理，打开端到端 Echo，勾选「通过 HTTP CONNECT 连接出口 Echo」。目标填代理所在机器可访问的 Echo 地址，如 <code>127.0.0.1:8082</code>。代理确认连接成功后才发送回声。新连接首包包含 CONNECT 协商耗时。</li>
 <li><strong>UDP。</strong>在实际 UDP 隧道里打开 Echo，填关联的 SOCKS5 成员名和出口 Echo 地址。控制连接使用该成员的认证，协商返回的 UDP 地址必须落在本隧道监听上。多个成员共用 UDP 监听时只需配置一次。可填允许访问的 DNS 服务器 IP 和端口，以及查询域名。</li>
 <li><strong>频率。</strong>默认 500 ms 一次、超时 3000 ms、载荷 64 字节。普通 UDP 回声转发无需关联成员，确认目标为专用 Echo 后启用。</li></ol>
 <p class="warn">不要对数据库、游戏、HTTP 等普通服务端口发送裸 Echo。SOCKS5 的目标由出口解析，普通转发沿已有固定目标走。探测会计入隧道连接和流量。</p>

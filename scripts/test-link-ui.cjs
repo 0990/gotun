@@ -14,7 +14,7 @@ async function ports(){
     const result=[];
     try{
         // Windows 有时只保留同一端口的一种协议，随机换一对端口重试。
-        for (let i=0;i<80 && result.length<3;i++){
+        for (let i=0;i<80 && result.length<4;i++){
             const port=20000+Math.floor(Math.random()*28000);
             const tcp=net.createServer();
             const udp=dgram.createSocket("udp4");
@@ -29,17 +29,18 @@ async function ports(){
                 if(!["EACCES","EADDRINUSE"].includes(e.code))throw e;
             }
         }
-        assert.equal(result.length,3,"未能分配本地 TCP/UDP 测试端口");
+        assert.equal(result.length,4,"未能分配本地 TCP/UDP 测试端口");
     }finally{listeners.forEach(x=>x.close());}
     return result;
 }
 async function main(){
-    const [web,echo,local]=await ports();
+    const [web,echo,local,proxy]=await ports();
     const base="http://"+web;
     fs.mkdirSync(path.join(root,"tunnel"));
     fs.writeFileSync(path.join(root,"app.yaml"),"web_listen: "+web+"\nlog_level: error\n");
     const save=(f,data)=>fs.writeFileSync(path.join(root,"tunnel",f),JSON.stringify(data));
     save("echo.service",{name:"echo",type:"echo",listen:echo});
+    save("http.service",{name:"http",type:"http_proxy",listen:proxy});
     for(const proto of ["tcp","udp"]){
         save(proto+".tun",{uuid:proto,name:proto,input:proto+"@"+local,output:proto+"@"+echo,probe:{enabled:true,echo_only:true,group:"测试线路",interval_ms:200,timeout_ms:600}});
     }
@@ -69,7 +70,15 @@ async function main(){
         }
         const [updated]=await Promise.all([page.waitForResponse("**/api/tunnel/probe_overview"),
             page.getByRole("button",{name:"刷新列表",exact:true}).click()]);
-        assert.ok(ready((await updated.json()).data),"手动刷新未取到真实 Echo 时段");
+        const overview=(await updated.json()).data;
+        assert.ok(ready(overview),"手动刷新未取到真实 Echo 时段");
+        assert.equal(overview.until_ms-overview.since_ms,300000);
+        assert.equal(overview.step_ms,10000);
+        for(const id of ["tcp","udp"]){
+            const series=overview.tunnels[id];
+            assert.ok(series.echo.every(b=>b.index>=0 && b.index<30));
+            assert.ok(series.echo_stats.since>=overview.since_ms && series.echo_stats.at<overview.until_ms);
+        }
         await page.locator(".g-tunnel-table .g-probe-echo .g-probe-empty-label").first().waitFor({state:"hidden"});
         await table.getByText("往返丢包",{exact:false}).waitFor();
         assert.equal(await table.locator(".g-probe-echo").count(),2);
@@ -112,12 +121,28 @@ async function main(){
         await page.waitForURL("**/#/tunnel/list");
         const members=await (await fetch(base+"/api/tunnel/list",{method:"POST",body:"{}"})).json();
         assert.ok(members.data.list.some(t=>t.probe.interval_ms===300&&t.probe.echo_only));
+        // 将普通 TCP 回声线路改为 HTTP 代理，验证配置持久化及两类真实回包。
+        await page.goto(base+"/#/tunnel/edit?name=tcp");
+        await page.getByLabel("目标地址").fill(proxy);
+        await page.getByRole("checkbox",{name:/通过 HTTP CONNECT/}).check();
+        await page.getByPlaceholder("127.0.0.1:8082").fill(echo);
+        await page.getByRole("button",{name:"保存配置",exact:true}).click();
+        await page.waitForURL("**/#/tunnel/list");
+        const saved=JSON.parse(fs.readFileSync(path.join(root,"tunnel","tcp.tun"),"utf8"));
+        assert.ok(saved.probe.http_connect && !saved.probe.echo_only && saved.probe.target===echo);
+        await page.waitForFunction(async()=>{
+            const tcp=(await (await fetch("/api/link/list")).json()).data.find(r=>r.name==="tcp");
+            return ["echo","first"].every(k=>tcp.series[k].count>tcp.series[k].failed);
+        });
+        await page.goto(base+"/#/tunnel/edit?name=tcp");
+        assert.equal(await page.getByRole("checkbox",{name:/通过 HTTP CONNECT/}).isChecked(),true);
+        assert.equal(await page.getByPlaceholder("127.0.0.1:8082").inputValue(),echo);
         await page.goto(base+"/link-guide.html");
         await page.locator("#policy").waitFor();
         await page.setViewportSize({width:320,height:820});
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"说明书溢出");
         assert.deepEqual(errors,[]);
-        console.log("通过：真实回环 TCP/UDP、隧道内 Echo、单条详情和跨隧道对比、嵌入页面、历史图、320/390/1360 布局、编辑持久化与说明书。");
+        console.log("通过：真实回环 TCP/UDP、HTTP CONNECT 回声与首包、单条详情和跨隧道对比、嵌入页面、历史图、320/390/1360 布局、编辑持久化与说明书。");
     }finally{
         if(browser)await browser.close();
         if(proc.exitCode===null){const done=new Promise(resolve=>proc.once("exit",resolve));proc.kill();await done;}

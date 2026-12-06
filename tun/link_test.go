@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -30,9 +32,18 @@ func reserveLinkUDP(t *testing.T) string {
 func TestLinkTwoHopEchoAndDNS(t *testing.T) {
 	upstream, port := startSocks5X(t)
 	defer upstream.Close()
-	target := reserveTCPAddr(t)
-	srv := echo.NewServer(target)
-	if err := srv.Run(); err != nil {
+	// Echo 同时监听 TCP 和 UDP，Windows 分配的 TCP 端口可能落在 UDP 保留区。
+	var target string
+	var srv *echo.Server
+	var err error
+	for range 10 {
+		target = fmt.Sprintf("127.0.0.1:%d", 49152+rand.IntN(16384))
+		srv = echo.NewServer(target)
+		if err = srv.Run(); err == nil {
+			break
+		}
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	defer srv.Close()
@@ -145,8 +156,76 @@ func TestLinkHopSecurityAndRemote(t *testing.T) {
 	}
 }
 
+func TestLinkHTTPConnect(t *testing.T) {
+	const target = "[::1]:8082"
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect || r.RequestURI != target || r.Host != target {
+			t.Errorf("CONNECT 目标错误: %s %s %s", r.Method, r.RequestURI, r.Host)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		c, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.Close()
+		io.WriteString(c, "HTTP/1.0 200 OK\r\n\r\n")
+		io.Copy(c, rw.Reader)
+	}))
+	defer proxy.Close()
+	cfg := Config{Input: "tcp@127.0.0.1:3128", Output: "tcp@" + proxy.Listener.Addr().String(), Probe: LinkConfig{Enabled: true, HTTPConnect: true, Target: target}}
+	if err := cfg.validateLink(); err != nil {
+		t.Fatal(err)
+	}
+	l := &linkMonitor{proto: TCP, cfg: cfg, addr: proxy.Listener.Addr().String()}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	c, err := l.dialTCP(ctx)
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(2 * time.Second))
+	for _, msg := range []string{"第一包", "第二包"} {
+		if _, err := io.WriteString(c, msg); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, len(msg))
+		if _, err := io.ReadFull(c, buf); err != nil || string(buf) != msg {
+			t.Fatalf("回声不匹配: %q %v", buf, err)
+		}
+	}
+}
+
+func TestLinkHTTPConnectFailure(t *testing.T) {
+	for _, code := range []int{407, 502, 0} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if code == 0 {
+					<-r.Context().Done()
+					return
+				}
+				w.WriteHeader(code)
+			}))
+			defer proxy.Close()
+			l := &linkMonitor{proto: TCP, addr: proxy.Listener.Addr().String(), cfg: Config{Probe: LinkConfig{HTTPConnect: true, Target: "127.0.0.1:8082"}}}
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			defer cancel()
+			c, err := l.dialTCP(ctx)
+			if c != nil || err == nil || code != 0 && !strings.Contains(err.Error(), fmt.Sprint(code)) {
+				t.Fatalf("代理未建立隧道时必须拒绝探测: %v %v", c, err)
+			}
+		})
+	}
+}
+
 func TestLinkGuardrails(t *testing.T) {
 	for _, c := range []Config{
+		{Input: "tcp@127.0.0.1:3128", Output: "tcp@127.0.0.1:80", Probe: LinkConfig{Enabled: true, HTTPConnect: true}},
+		{Input: "tcp@127.0.0.1:3128", Output: "tcp@127.0.0.1:80", Probe: LinkConfig{Enabled: true, HTTPConnect: true, Target: "127.0.0.1:8082\r\nX: 1"}},
+		{Input: "tcp@127.0.0.1:3128", Output: "tcp@127.0.0.1:80", Probe: LinkConfig{Enabled: true, HTTPConnect: true, Target: "127.0.0.1:8082", EchoOnly: true}},
+		{Input: "udp@127.0.0.1:3128", Output: "udp@127.0.0.1:80", Probe: LinkConfig{Enabled: true, HTTPConnect: true, Target: "127.0.0.1:8082"}},
 		{Input: "tcp@127.0.0.1:9999", Output: "tcp@127.0.0.1:80", Probe: LinkConfig{Enabled: true}},
 		{Input: "udp@127.0.0.1:9999", Output: "udp@127.0.0.1:80", Probe: LinkConfig{UDPHop: true}},
 		{Input: "socks5x@127.0.0.1:9999", Output: "tcp@127.0.0.1:80", Probe: LinkConfig{Enabled: true, Target: "127.0.0.1:8082", IntervalMS: -1}},

@@ -68,7 +68,8 @@
                     <label class="g-field"><span>端到端 Echo</span><i-switch v-model="form.probe.enabled"></i-switch></label>
                     <template v-if="form.probe.enabled">
                         <label v-if="form.in_proto === 'udp'" class="g-field"><span>关联 SOCKS5 成员名</span><i-input v-model="form.probe.socks_member" placeholder="普通 UDP 回声转发留空"></i-input></label>
-                        <label v-if="form.in_proto === 'socks5x' || (form.in_proto === 'udp' && form.probe.socks_member)" class="g-field"><span>出口 Echo 目标</span><i-input v-model="form.probe.target" placeholder="127.0.0.1:8082"></i-input></label>
+                        <label v-if="form.in_proto === 'tcp'" class="g-field"><span>HTTP 代理</span><div><input type="checkbox" v-model="form.probe.http_connect" @change="form.probe.echo_only = false"> 通过 HTTP CONNECT 连接出口 Echo</div></label>
+                        <label v-if="form.in_proto === 'socks5x' || (form.in_proto === 'tcp' && form.probe.http_connect) || (form.in_proto === 'udp' && form.probe.socks_member)" class="g-field"><span>出口 Echo 目标</span><i-input v-model="form.probe.target" placeholder="127.0.0.1:8082"></i-input></label>
                         <label v-else class="g-field"><span>普通 TCP / UDP 转发</span><div><input type="checkbox" v-model="form.probe.echo_only"> 已确认最终目标是专用 Echo 服务</div></label>
                         <label class="g-field" v-for="item in probeFields" :key="item[0]"><span>{{ item[1] }}</span>
                             <input class="ivu-input" type="number" :aria-label="item[1]" v-model.number="form.probe[item[0]]" :min="item[2]" :max="item[3]">
@@ -102,7 +103,7 @@ function toForm(source) {
     const input = helper.splitEndpoint(source.input, "tcp");
     const output = helper.splitEndpoint(source.output, "tcp");
     return {
-        probe: Object.assign({ enabled:false, group:"", target:"", socks_member:"", echo_only:false, interval_ms:500, timeout_ms:3000, payload_size:64, tcp_reconnect_sec:60, udp_hop:false, hop_reply:false, dns:"", dns_name:"", remote_node:"", remote_tunnel:"" }, source.probe || {}),
+        probe: Object.assign({ enabled:false, group:"", target:"", socks_member:"", http_connect:false, echo_only:false, interval_ms:500, timeout_ms:3000, payload_size:64, tcp_reconnect_sec:60, udp_hop:false, hop_reply:false, dns:"", dns_name:"", remote_node:"", remote_tunnel:"" }, source.probe || {}),
         uuid: String(source.uuid || ""),
         name: String(source.name || ""),
         disabled: !!source.disabled,
@@ -160,11 +161,12 @@ module.exports = {
             if (this.creating) delete payload.uuid;
             const p = payload.probe = Object.assign({}, this.form.probe);
             if (in_proto !== "udp") { p.socks_member = ""; p.hop_reply = false; }
+            if (in_proto !== "tcp") p.http_connect = false;
             if (out_proto !== "udp") p.udp_hop = false;
             if (!p.socks_member) { p.dns = ""; p.dns_name = ""; }
-            if (in_proto !== "socks5x" && !p.socks_member) p.target = "";
+            if (in_proto !== "socks5x" && !p.socks_member && !p.http_connect) p.target = "";
             else p.echo_only = false;
-            if (!p.enabled && !p.group && !p.udp_hop && !p.hop_reply && !p.remote_node && !p.remote_tunnel && !p.target && !p.socks_member && !p.echo_only) delete payload.probe;
+            if (!p.enabled && !p.group && !p.udp_hop && !p.hop_reply && !p.remote_node && !p.remote_tunnel && !p.target && !p.socks_member && !p.http_connect && !p.echo_only) delete payload.probe;
             payload.input = helper.buildEndpoint(in_proto, in_addr);
             payload.output = helper.buildEndpoint(out_proto, out_addr);
             return payload;

@@ -9,7 +9,6 @@ import (
 )
 
 const (
-	overviewWindow    = 10 * time.Minute
 	overviewStep      = 10 * time.Second
 	SkippedRouteError = "member 未运行或已禁用"
 )
@@ -21,9 +20,14 @@ type OverviewWindow struct {
 	StepMS  int64 `json:"step_ms"`
 }
 
+// RecentOverviewWindow 保留路由入口的十分钟首选与切换记录。
 func RecentOverviewWindow(until time.Time) OverviewWindow {
+	return overviewWindow(until, 10*time.Minute)
+}
+
+func overviewWindow(until time.Time, duration time.Duration) OverviewWindow {
 	return OverviewWindow{
-		SinceMS: until.Add(-overviewWindow).UnixMilli(),
+		SinceMS: until.Add(-duration).UnixMilli(),
 		UntilMS: until.UnixMilli(),
 		StepMS:  overviewStep.Milliseconds(),
 	}
@@ -51,7 +55,7 @@ const overviewFilter = `FROM probe_history WHERE probed_at >= ? AND probed_at < 
 // RecentOverview 分别汇总逐次探测和十秒聚合，查询次数不随隧道数增加。
 func (s *Store) RecentOverview(ctx context.Context, until time.Time) (Overview, error) {
 	result := Overview{
-		OverviewWindow: RecentOverviewWindow(until),
+		OverviewWindow: overviewWindow(until, linkprobe.StatsWindow),
 		Tunnels:        make(map[string]*TunnelOverview),
 	}
 	query := `SELECT tunnel_uuid, kind, (probed_at - ?) / ? AS bucket, status, route_name, count(*) ` + overviewFilter + `

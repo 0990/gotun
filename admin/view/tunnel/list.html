@@ -91,7 +91,7 @@
             @change="invokeImport"
         />
         <g-list-toolbar v-model="searchText" :filter.sync="statusFilter" :counts="listCounts">
-            <g-probe-legend slot="legend"></g-probe-legend>
+            <g-probe-legend slot="legend" :minutes="5"></g-probe-legend>
             <button class="g-tools-button" @click="toolsModal = true" aria-haspopup="dialog">
                 <g-icon name="activity"></g-icon>检测工具
             </button>
@@ -121,7 +121,7 @@
                         <tr>
                             <th>隧道名称</th>
                             <th>运行状态</th>
-                            <th class="g-probe-status-cell">探测状态 <span class="g-probe-window">近 10 分钟</span></th>
+                            <th class="g-probe-status-cell">探测状态 <span class="g-probe-window">· 近 5 分钟</span></th>
                             <th>监听入口</th>
                             <th>转发出口</th>
                             <th>启用</th>
@@ -217,7 +217,7 @@
             ></g-list-footer>
         </section>
         <p class="g-page-note">
-            <g-icon name="info"></g-icon>探测图显示近 10 分钟，每格 10 秒。Echo 指标取近 5 分钟，点击刷新列表更新。
+            <g-icon name="info"></g-icon>Echo 指标和探测图均显示近 5 分钟，每格 10 秒，共 30 格。点击「刷新列表」更新。
         </p>
         <g-probe-history :target="historyTarget" @close="historyTarget = null"></g-probe-history>
         <i-modal v-model="toolsModal" title="检测工具" :width="560" class-name="g-dialog" footer-hide>

@@ -9,6 +9,9 @@ import (
 	"time"
 )
 
+// StatsWindow 是实时指标和隧道列表探测图共用的统计时长。
+const StatsWindow = 5 * time.Minute
+
 type Sample struct {
 	At                        time.Time
 	RTT, Write                time.Duration
@@ -176,10 +179,19 @@ func (t *Tracker) Close() {
 	t.flush(1, 60)
 }
 
+// WindowStats 只汇总 [since, until) 内已完成的样本，供列表与落盘的时间格对齐。
+func (t *Tracker) WindowStats(since, until time.Time) Stats {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	samples := recent(t.samples, since)
+	end := sort.Search(len(samples), func(i int) bool { return !samples[i].At.Before(until) })
+	return summarize(samples[:end])
+}
+
 func (t *Tracker) Snapshot(now time.Time) Stats {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	s := summarize(recent(t.samples, now.Add(-5*time.Minute)))
+	s := summarize(recent(t.samples, now.Add(-StatsWindow)))
 	s.SlowMS = max(3*t.baseline, t.baseline+200)
 	if !t.pending.IsZero() {
 		s.PendingMS = max(0, now.Sub(t.pending).Milliseconds())

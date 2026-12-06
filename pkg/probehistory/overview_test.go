@@ -18,7 +18,7 @@ func TestRecentOverviewLinkTracks(t *testing.T) {
 	}
 	defer store.Close()
 	end := time.Now().Truncate(10 * time.Second)
-	start := end.Add(-10 * time.Minute)
+	start := end.Add(-5 * time.Minute)
 	add := func(id, kind string, step int, at time.Time, stats linkprobe.Stats) {
 		t.Helper()
 		if err := store.RecordLink(id, kind, step, at, stats); err != nil {
@@ -49,7 +49,7 @@ func TestRecentOverviewLinkTracks(t *testing.T) {
 	}
 	udp, tcp := o.Tunnels["udp"], o.Tunnels["tcp"]
 	if udp == nil || !reflect.DeepEqual(udp.Echo, []TimelineBucket{{0, "failed", 1}, {0, "slow", 2}, {0, "normal", 10}}) ||
-		!reflect.DeepEqual(udp.UDPHop, []TimelineBucket{{59, "normal", 3}}) ||
+		!reflect.DeepEqual(udp.UDPHop, []TimelineBucket{{29, "normal", 3}}) ||
 		!reflect.DeepEqual(udp.DNS, []TimelineBucket{{1, "failed", 1}}) || len(udp.Frame)+len(udp.Route) != 0 {
 		t.Fatalf("UDP 探测分组或边界错误 %+v", udp)
 	}
@@ -66,7 +66,7 @@ func TestRecentOverviewSeparatesProbeKinds(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	end := time.Now().Truncate(time.Second)
-	start := end.Add(-10 * time.Minute)
+	start := end.Add(-5 * time.Minute)
 	for _, r := range []Record{
 		{TunnelUUID: "one", Time: start.Add(-time.Millisecond), Kind: "frame", Status: "failed"},
 		{TunnelUUID: "one", Time: start, Kind: "frame", Status: "normal"},
@@ -97,7 +97,7 @@ func TestRecentOverviewSeparatesProbeKinds(t *testing.T) {
 	if one == nil || two == nil || overview.Tunnels["skipped"] != nil {
 		t.Fatalf("隧道分组包含未执行的探测或缺少记录：%+v", overview.Tunnels)
 	}
-	if want := []TimelineBucket{{0, "failed", 1}, {0, "normal", 1}, {59, "normal", 1}}; !reflect.DeepEqual(one.Frame, want) {
+	if want := []TimelineBucket{{0, "failed", 1}, {0, "normal", 1}, {29, "normal", 1}}; !reflect.DeepEqual(one.Frame, want) {
 		t.Fatalf("帧探测范围或计数错误：%+v", one.Frame)
 	}
 	if want := []TimelineBucket{{0, "slow", 2}, {1, "common_failure", 1}}; !reflect.DeepEqual(one.Route, want) {
