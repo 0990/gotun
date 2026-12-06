@@ -188,7 +188,7 @@ type LinkView struct {
 func (m *Manager) Links() []LinkView {
 	now := time.Now()
 	var views []LinkView
-	routes := m.AllRoute(RouteModeInput)
+	routes := m.AllRoute()
 	for _, svc := range m.AllService() {
 		c := svc.Cfg()
 		p, _, _ := parseProtocol(c.Input)

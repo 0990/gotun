@@ -9,7 +9,6 @@
                     ></span
                 ></a
             >
-            <div class="g-nav-caption">WORKSPACE</div>
             <nav aria-label="主导航">
                 <button
                     v-for="item in menu"
@@ -198,7 +197,6 @@ module.exports = {
             instanceHost: window.location.host,
             menu: [
                 { icon: "tunnel", title: "隧道管理", mobile: "隧道", name: "tunnel_list" },
-                { icon: "output", title: "智能路由 · 出口", mobile: "路由出口", name: "route_output_list" },
                 { icon: "input", title: "智能路由 · 入口", mobile: "路由入口", name: "route_input_list" },
                 { icon: "service", title: "内置服务", mobile: "服务", name: "service_list" },
             ],
@@ -232,11 +230,6 @@ module.exports = {
                     name: "tunnel_edit",
                     path: "/tunnel/edit",
                     url: "/render?path=/tunnel/edit",
-                },
-                {
-                    name: "route_output_list",
-                    path: "/route_output/list",
-                    url: "/render?path=/route_output/list",
                 },
                 {
                     name: "route_input_list",

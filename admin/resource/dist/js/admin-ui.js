@@ -3,7 +3,6 @@
 
     const paths = {
         tunnel: "M4 7h11m-3-3 3 3-3 3M20 17H9m3-3-3 3 3 3M4 5v4m16 6v4",
-        output: "M4 7h7a5 5 0 0 1 5 5v5m-3-3 3 3 3-3M4 17h4",
         input: "M5 4v4a4 4 0 0 0 4 4h10m-3-3 3 3-3 3M5 20v-4a4 4 0 0 1 4-4",
         service: "M5 4h14v6H5zM5 14h14v6H5zM8 7h.01M8 17h.01m4-10h4m-4 10h4",
         search: "M16 16l4 4M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0",
@@ -87,7 +86,7 @@
                         </template>
                         <i-dropdown-item name="edit">编辑配置</i-dropdown-item>
                         <i-dropdown-item v-if="unit === '入口'" name="advice">选路建议</i-dropdown-item>
-                        <i-dropdown-item v-if="unit === '入口' || unit === '出口'" name="log">切换记录</i-dropdown-item>
+                        <i-dropdown-item v-if="unit === '入口'" name="log">切换记录</i-dropdown-item>
                         <template v-if="unit === '隧道'">
                             <i-dropdown-item name="bandwidth" :disabled="row.disabled || !!bandwidthPending">带宽测速</i-dropdown-item>
                             <i-dropdown-item name="mtr" :disabled="row.disabled || !!mtrPending">MTR 诊断</i-dropdown-item>

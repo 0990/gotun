@@ -55,6 +55,11 @@ func (m *Manager) Run() error {
 		return err
 	}
 	for _, v := range routeCfgs {
+		// 历史配置可能未声明模式，不能将其当作透明入口启动。
+		if v.Mode == "" || v.Mode == "output" {
+			logrus.WithField("route", v.Name).Warn("已跳过旧版智能路由出口配置")
+			continue
+		}
 		if err := m.AddRoute(v, false); err != nil {
 			// 单个入口加载失败不阻断整体启动（如 member 尚未就绪），仅记录
 			logrus.WithError(err).WithField("route", v.Name).Error("load route failed")
@@ -317,35 +322,31 @@ func (m *Manager) validateRouteLocked(cfg *RouteConfig, excludeUUID string) erro
 		if _, ok := m.services[member]; !ok {
 			return fmt.Errorf("member 不存在:%s", member)
 		}
-		if cfg.Mode == RouteModeInput {
-			if cfg.ProbeMode == RouteProbeLegacyFrame && seen[member] {
-				cfg.ProbeWarnings = append(cfg.ProbeWarnings, fmt.Sprintf("%s：完整链路探测不支持重复成员", member))
-			}
-			seen[member] = true
-			if _, _, err := routeQualityProxy(m.services[member].Cfg()); err != nil && cfg.usesFullPathProbe() {
-				return fmt.Errorf("member %s: %w", member, err)
-			} else if err != nil {
-				cfg.ProbeWarnings = append(cfg.ProbeWarnings, fmt.Sprintf("%s：%s", member, err))
-			}
+		if cfg.ProbeMode == RouteProbeLegacyFrame && seen[member] {
+			cfg.ProbeWarnings = append(cfg.ProbeWarnings, fmt.Sprintf("%s：完整链路探测不支持重复成员", member))
+		}
+		seen[member] = true
+		if _, _, err := routeQualityProxy(m.services[member].Cfg()); err != nil && cfg.usesFullPathProbe() {
+			return fmt.Errorf("member %s: %w", member, err)
+		} else if err != nil {
+			cfg.ProbeWarnings = append(cfg.ProbeWarnings, fmt.Sprintf("%s：%s", member, err))
 		}
 	}
 
-	// 入口模式：所有 member 的 input 协议需一致
-	if cfg.Mode == RouteModeInput {
-		var want protocol = -1
-		for i, member := range cfg.Members {
-			svc := m.services[member]
-			p, err := memberInputProto(svc)
-			if err != nil {
-				return fmt.Errorf("member %s 的 input 无法解析:%v", member, err)
-			}
-			if i == 0 {
-				want = p
-				continue
-			}
-			if p != want {
-				return fmt.Errorf("入口模式要求所有 member 的 input 协议一致:%s 为 %s，与首个 member 的 %s 不一致", member, p.String(), want.String())
-			}
+	// 所有成员的入口协议需一致。
+	var want protocol = -1
+	for i, member := range cfg.Members {
+		svc := m.services[member]
+		p, err := memberInputProto(svc)
+		if err != nil {
+			return fmt.Errorf("member %s 的 input 无法解析:%v", member, err)
+		}
+		if i == 0 {
+			want = p
+			continue
+		}
+		if p != want {
+			return fmt.Errorf("入口模式要求所有 member 的 input 协议一致:%s 为 %s，与首个 member 的 %s 不一致", member, p.String(), want.String())
 		}
 	}
 
@@ -367,7 +368,7 @@ func (m *Manager) AddRoute(cfg RouteConfig, createFile bool) error {
 	defer m.lock.Unlock()
 
 	// 只有旧配置加载可回退到单跳；显式 full_path 配置不能静默降级。
-	if !createFile && cfg.Mode == RouteModeInput && (cfg.Policy == "" || cfg.Policy == "priority") && (cfg.ProbeMode == "" || cfg.ProbeMode == RouteProbeLegacyFrame) {
+	if !createFile && (cfg.Policy == "" || cfg.Policy == "priority") && (cfg.ProbeMode == "" || cfg.ProbeMode == RouteProbeLegacyFrame) {
 		cfg.ProbeMode = RouteProbeFullPath
 		seen := make(map[string]bool)
 		for _, name := range cfg.Members {
@@ -435,9 +436,7 @@ func (m *Manager) ReplaceRouteByUUID(cfg RouteConfig) error {
 	cfg.UUID = oldCfg.UUID
 	cfg.CreatedAt = oldCfg.CreatedAt
 	// 编辑入口时统一升级；兼容模式只用于加载和启停旧配置。
-	if cfg.Mode == RouteModeInput {
-		cfg.ProbeMode = RouteProbeFullPath
-	}
+	cfg.ProbeMode = RouteProbeFullPath
 
 	return m.replaceRouteLocked(oldName, oldSvc, cfg)
 }
@@ -553,16 +552,14 @@ type RouteService interface {
 	SwitchEvents() []RouteSwitchEvent
 }
 
-// AllRoute 返回全部智能路由入口（按模式过滤，mode 为空则全部）
-func (m *Manager) AllRoute(mode string) []RouteService {
+// AllRoute 返回全部智能路由入口
+func (m *Manager) AllRoute() []RouteService {
 	m.lock.RLock()
 	defer m.lock.RUnlock()
 
 	out := []RouteService{}
 	for _, v := range m.routes {
-		if mode == "" || v.cfg.Mode == mode {
-			out = append(out, v)
-		}
+		out = append(out, v)
 	}
 	return out
 }

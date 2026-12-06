@@ -161,13 +161,13 @@ func TestRouteConfig_ValidateBasic(t *testing.T) {
 		cfg     RouteConfig
 		wantErr bool
 	}{
-		{"output ok", RouteConfig{Name: "x", Mode: RouteModeOutput, Listen: "tcp@0.0.0.0:1000", Members: []string{"a"}}, false},
+		{"拒绝旧出口", RouteConfig{Name: "x", Mode: "output", Listen: "0.0.0.0:1000", Members: []string{"a"}}, true},
+		{"拒绝缺失模式", RouteConfig{Name: "x", Listen: "0.0.0.0:1000", Members: []string{"a"}}, true},
 		{"input ok", RouteConfig{Name: "x", Mode: RouteModeInput, Listen: "0.0.0.0:1001", Members: []string{"a"}}, false},
-		{"空名称", RouteConfig{Name: "", Mode: RouteModeOutput, Listen: "tcp@0.0.0.0:1000", Members: []string{"a"}}, true},
-		{"空member", RouteConfig{Name: "x", Mode: RouteModeOutput, Listen: "tcp@0.0.0.0:1000", Members: nil}, true},
-		{"output 缺协议", RouteConfig{Name: "x", Mode: RouteModeOutput, Listen: "0.0.0.0:1000", Members: []string{"a"}}, true},
+		{"空名称", RouteConfig{Name: "", Mode: RouteModeInput, Listen: "0.0.0.0:1000", Members: []string{"a"}}, true},
+		{"空member", RouteConfig{Name: "x", Mode: RouteModeInput, Listen: "0.0.0.0:1000", Members: nil}, true},
 		{"input 带协议", RouteConfig{Name: "x", Mode: RouteModeInput, Listen: "tcp@0.0.0.0:1001", Members: []string{"a"}}, true},
-		{"未知模式", RouteConfig{Name: "x", Mode: "bogus", Listen: "tcp@0.0.0.0:1000", Members: []string{"a"}}, true},
+		{"未知模式", RouteConfig{Name: "x", Mode: "bogus", Listen: "0.0.0.0:1000", Members: []string{"a"}}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -185,8 +185,8 @@ func TestRouteConfig_ValidateBasic(t *testing.T) {
 func TestRoutePersistence_RoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	cfg := RouteConfig{
-		UUID: "u1", Name: "web", Mode: RouteModeOutput,
-		Listen: "tcp@0.0.0.0:1000", Members: []string{"a", "b"},
+		UUID: "u1", Name: "web", Mode: RouteModeInput,
+		Listen: "0.0.0.0:1000", Members: []string{"a", "b"},
 		Policy: "priority", CreatedAt: time.Now(),
 	}
 	if err := createRouteFile(dir, cfg); err != nil {
@@ -197,7 +197,7 @@ func TestRoutePersistence_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadAllRouteFile 失败: %v", err)
 	}
-	if len(cfgs) != 1 || cfgs[0].Name != "web" || cfgs[0].Mode != RouteModeOutput || len(cfgs[0].Members) != 2 {
+	if len(cfgs) != 1 || cfgs[0].Name != "web" || cfgs[0].Mode != RouteModeInput || len(cfgs[0].Members) != 2 {
 		t.Fatalf("持久化往返不一致: %+v", cfgs)
 	}
 
@@ -211,13 +211,39 @@ func TestRoutePersistence_RoundTrip(t *testing.T) {
 	}
 }
 
+func TestManagerSkipsRetiredRoutes(t *testing.T) {
+	dir := t.TempDir()
+	m := NewManager(dir)
+	member := aliveSvc("member")
+	member.cfg.Input = "socks5x@127.0.0.1:1080"
+	m.services["member"] = member
+	for name, mode := range map[string]string{"old": "output", "implicit": "", "entry": RouteModeInput} {
+		cfg := RouteConfig{Name: name, Mode: mode, Listen: "127.0.0.1:1082", Members: []string{"member"}, Disabled: true}
+		if err := createRouteFile(dir, cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.Run(); err != nil {
+		t.Fatal(err)
+	}
+	routes := m.AllRoute()
+	if len(routes) != 1 || routes[0].RouteCfg().Name != "entry" {
+		t.Fatalf("应只加载入口：%+v", routes)
+	}
+	defer routes[0].Close()
+	if cfgs, err := loadAllRouteFile(dir); err != nil || len(cfgs) != 3 {
+		t.Fatalf("不应删除旧配置：%v %v", cfgs, err)
+	}
+}
+
 func TestManager_RouteCRUD(t *testing.T) {
 	a, b := aliveSvc("m1"), aliveSvc("m2")
+	a.cfg.Input, b.cfg.Input = "socks5x@127.0.0.1:1080", "socks5x@127.0.0.1:1081"
 	m := NewManager(t.TempDir())
 	m.services[a.Cfg().Name] = a
 	m.services[b.Cfg().Name] = b
 
-	cfg := RouteConfig{Name: "r1", Mode: RouteModeOutput, Listen: "tcp@127.0.0.1:0", Members: []string{"m1", "m2"}}
+	cfg := RouteConfig{Name: "r1", Mode: RouteModeInput, Listen: "127.0.0.1:0", Members: []string{"m1", "m2"}}
 	if err := m.AddRoute(cfg, true); err != nil {
 		t.Fatalf("AddRoute 失败: %v", err)
 	}
@@ -226,13 +252,13 @@ func TestManager_RouteCRUD(t *testing.T) {
 	}
 
 	// 引用不存在的 member 应报错
-	bad := RouteConfig{Name: "r2", Mode: RouteModeOutput, Listen: "tcp@127.0.0.1:0", Members: []string{"nope"}}
+	bad := RouteConfig{Name: "r2", Mode: RouteModeInput, Listen: "127.0.0.1:0", Members: []string{"nope"}}
 	if err := m.AddRoute(bad, true); err == nil {
 		t.Fatal("引用不存在 member 应报错")
 	}
 
 	// 名称与已有 route 冲突
-	dup := RouteConfig{Name: "r1", Mode: RouteModeOutput, Listen: "tcp@127.0.0.1:0", Members: []string{"m1"}}
+	dup := RouteConfig{Name: "r1", Mode: RouteModeInput, Listen: "127.0.0.1:0", Members: []string{"m1"}}
 	if err := m.AddRoute(dup, true); err == nil {
 		t.Fatal("重名应报错")
 	}

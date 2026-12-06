@@ -31,7 +31,7 @@ func reserveTCPAddr(t *testing.T) string {
 // invokeSwitchLog 调用 SwitchLog handler 并解析响应（code != 200 时 data 为 nil）
 func invokeSwitchLog(t *testing.T, handler func(http.ResponseWriter, *http.Request), query url.Values) (int, []model.RouteSwitchEvent) {
 	t.Helper()
-	req := httptest.NewRequest("POST", "/api/route_output/switch_log?"+query.Encode(), strings.NewReader(""))
+	req := httptest.NewRequest("POST", "/api/route_input/switch_log?"+query.Encode(), strings.NewReader(""))
 	resp := httptest.NewRecorder()
 	handler(resp, req)
 
@@ -67,11 +67,11 @@ func TestSwitchLogHandler(t *testing.T) {
 
 	cfg := tun.RouteConfig{
 		Name:    "r1",
-		Mode:    tun.RouteModeOutput,
-		Listen:  "tcp@" + reserveTCPAddr(t),
+		Mode:    tun.RouteModeInput,
+		Listen:  reserveTCPAddr(t),
 		Members: memberNames,
 	}
-	if err := mgr.AddRoute(cfg, true); err != nil {
+	if err := mgr.AddRoute(cfg, false); err != nil {
 		t.Fatalf("AddRoute: %v", err)
 	}
 	t.Cleanup(func() {
@@ -80,7 +80,7 @@ func TestSwitchLogHandler(t *testing.T) {
 		}
 	})
 
-	handler := SwitchLog(mgr, tun.RouteModeOutput)
+	handler := SwitchLog(mgr)
 
 	// 缺 name 参数
 	if code, _ := invokeSwitchLog(t, handler, url.Values{}); code != http.StatusInternalServerError {
@@ -89,11 +89,6 @@ func TestSwitchLogHandler(t *testing.T) {
 	// 路由不存在
 	if code, _ := invokeSwitchLog(t, handler, url.Values{"name": {"nope"}}); code != http.StatusInternalServerError {
 		t.Fatalf("路由不存在应返回 500, 得到 %d", code)
-	}
-	// 模式不匹配（r1 是 output，用 input handler 查询）
-	inputHandler := SwitchLog(mgr, tun.RouteModeInput)
-	if code, _ := invokeSwitchLog(t, inputHandler, url.Values{"name": {"r1"}}); code != http.StatusInternalServerError {
-		t.Fatalf("模式不匹配应返回 500, 得到 %d", code)
 	}
 
 	// 正常查询：watcher 启动后会记录初始选中（无 -> m1），轮询等待其出现
@@ -183,7 +178,7 @@ func testFullPathConfigAPIEditAndValidation(t *testing.T, policy string) {
 		}
 		req := httptest.NewRequest("POST", "/api/route_input/edit", strings.NewReader(string(body)))
 		recorder := httptest.NewRecorder()
-		Edit(mgr, tun.RouteModeInput)(recorder, req)
+		Edit(mgr)(recorder, req)
 		var response struct {
 			Code int
 			Msg  string

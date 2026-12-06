@@ -22,7 +22,7 @@ type OverviewWindow struct {
 
 // RecentOverviewWindow 保留路由入口的十分钟首选与切换记录。
 func RecentOverviewWindow(until time.Time) OverviewWindow {
-	return overviewWindow(until, 10*time.Minute)
+	return overviewWindow(until.Truncate(overviewStep), 10*time.Minute)
 }
 
 func overviewWindow(until time.Time, duration time.Duration) OverviewWindow {
@@ -132,15 +132,19 @@ func (s *Store) addLinkOverview(ctx context.Context, result Overview) error {
 		case "dns":
 			dst = &entry.DNS
 		}
-		for _, item := range []TimelineBucket{
-			{index, "failed", failed}, {index, "slow", slow}, {index, "normal", total - failed - slow},
-		} {
+		for _, item := range linkBuckets(index, total, failed, slow) {
 			if item.Count > 0 {
 				*dst = append(*dst, item)
 			}
 		}
 	}
 	return rows.Err()
+}
+
+func linkBuckets(index, total, failed, slow int) [3]TimelineBucket {
+	return [3]TimelineBucket{
+		{index, "failed", failed}, {index, "slow", slow}, {index, "normal", total - failed - slow},
+	}
 }
 
 // OverviewSample 保留探测时刻，用于将切换前后的同格样本分给当时的首选隧道。
@@ -150,6 +154,7 @@ type OverviewSample struct {
 	Kind       string
 	AtMS       int64
 	Status     string
+	Count      int
 }
 
 // VisitOverviewSamples 批量读取窗口内的实际探测，只传递入口聚合需要的字段。
@@ -161,11 +166,36 @@ func (s *Store) VisitOverviewSamples(ctx context.Context, window OverviewWindow,
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var sample OverviewSample
+		sample := OverviewSample{Count: 1}
 		if err := rows.Scan(&sample.TunnelUUID, &sample.RouteUUID, &sample.Kind, &sample.AtMS, &sample.Status); err != nil {
 			return err
 		}
 		visit(sample)
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	// Echo 只保存十秒汇总。按每条记录的首个样本时间归属首选，保留启停产生的部分时段。
+	echo, err := s.db.QueryContext(ctx, `SELECT owner, at, json_extract(payload,'$.count'),
+		json_extract(payload,'$.failed'), json_extract(payload,'$.slow')
+		FROM link_history WHERE step=10 AND series='echo' AND at>=? AND at<?`, window.SinceMS, window.UntilMS)
+	if err != nil {
+		return err
+	}
+	defer echo.Close()
+	for echo.Next() {
+		sample := OverviewSample{Kind: "echo"}
+		var total, failed, slow int
+		if err := echo.Scan(&sample.TunnelUUID, &sample.AtMS, &total, &failed, &slow); err != nil {
+			return err
+		}
+		for _, item := range linkBuckets(0, total, failed, slow) {
+			if item.Count > 0 {
+				sample.Status, sample.Count = item.Status, item.Count
+				visit(sample)
+			}
+		}
+	}
+	return echo.Err()
 }

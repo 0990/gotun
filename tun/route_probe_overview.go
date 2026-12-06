@@ -19,6 +19,7 @@ type RouteProbeOverviewEntry struct {
 	Current  string                        `json:"current"`
 	Segments []RouteProbeSegment           `json:"segments"`
 	Switches []RouteProbeSwitch            `json:"switches"`
+	Echo     []probehistory.TimelineBucket `json:"echo"`
 	Frame    []probehistory.TimelineBucket `json:"frame"`
 	Route    []probehistory.TimelineBucket `json:"route"`
 }
@@ -38,7 +39,8 @@ type RouteProbeSwitch struct {
 
 type routeProbeSource struct {
 	TunnelUUID string
-	RouteUUID  string // 帧探测不关联入口。
+	Kind       string
+	RouteUUID  string // 只有完整链路探测关联入口。
 }
 
 type routeProbeBucket struct {
@@ -62,7 +64,7 @@ func (m *Manager) RecentRouteProbeOverview(ctx context.Context) (RouteProbeOverv
 	if m.history == nil {
 		return RouteProbeOverview{}, errors.New("探测历史尚未启用")
 	}
-	routes := m.AllRoute(RouteModeInput)
+	routes := m.AllRoute()
 	snapshots := make([]routeProbeSnapshot, 0, len(routes))
 	for _, route := range routes {
 		snapshot := routeProbeSnapshot{cfg: route.RouteCfg()}
@@ -91,26 +93,30 @@ func buildRouteProbeOverview(ctx context.Context, store *probehistory.Store, win
 	result := RouteProbeOverview{OverviewWindow: window, Entries: make(map[string]*RouteProbeOverviewEntry, len(routes))}
 	intervals := make(map[routeProbeSource][]routeProbeInterval)
 	type entryCounts struct {
-		frame, route map[routeProbeBucket]int
+		echo, frame, route map[routeProbeBucket]int
 	}
 	countsByEntry := make(map[string]entryCounts, len(routes))
 	for _, snapshot := range routes {
 		segments, switches := routeProbeSegments(window, snapshot.switches)
 		result.Entries[snapshot.cfg.UUID] = &RouteProbeOverviewEntry{
 			Current: snapshot.current, Segments: segments, Switches: switches,
-			Frame: []probehistory.TimelineBucket{}, Route: []probehistory.TimelineBucket{},
+			Echo: []probehistory.TimelineBucket{}, Frame: []probehistory.TimelineBucket{}, Route: []probehistory.TimelineBucket{},
 		}
-		counts := entryCounts{make(map[routeProbeBucket]int), make(map[routeProbeBucket]int)}
+		counts := entryCounts{
+			echo: make(map[routeProbeBucket]int), frame: make(map[routeProbeBucket]int), route: make(map[routeProbeBucket]int),
+		}
 		countsByEntry[snapshot.cfg.UUID] = counts
 		for _, span := range segments {
 			uuid := memberUUIDs[span.Member]
 			if uuid == "" {
 				continue
 			}
-			frame := routeProbeSource{TunnelUUID: uuid}
+			echo := routeProbeSource{TunnelUUID: uuid, Kind: "echo"}
+			intervals[echo] = append(intervals[echo], routeProbeInterval{span, counts.echo})
+			frame := routeProbeSource{TunnelUUID: uuid, Kind: "frame"}
 			intervals[frame] = append(intervals[frame], routeProbeInterval{span, counts.frame})
 			if snapshot.cfg.usesFullPathProbe() {
-				route := routeProbeSource{TunnelUUID: uuid, RouteUUID: snapshot.cfg.UUID}
+				route := routeProbeSource{TunnelUUID: uuid, Kind: "route", RouteUUID: snapshot.cfg.UUID}
 				intervals[route] = append(intervals[route], routeProbeInterval{span, counts.route})
 			}
 		}
@@ -119,17 +125,14 @@ func buildRouteProbeOverview(ctx context.Context, store *probehistory.Store, win
 		return result, nil
 	}
 	if err := store.VisitOverviewSamples(ctx, window, func(sample probehistory.OverviewSample) {
-		source := routeProbeSource{TunnelUUID: sample.TunnelUUID}
+		source := routeProbeSource{TunnelUUID: sample.TunnelUUID, Kind: sample.Kind}
 		if sample.Kind == "route" {
-			if sample.RouteUUID == "" {
-				return
-			}
 			source.RouteUUID = sample.RouteUUID
 		}
 		bucket := routeProbeBucket{index: int((sample.AtMS - window.SinceMS) / window.StepMS), status: sample.Status}
 		for _, interval := range intervals[source] {
 			if sample.AtMS >= interval.span.SinceMS && sample.AtMS < interval.span.UntilMS {
-				interval.counts[bucket]++
+				interval.counts[bucket] += sample.Count
 			}
 		}
 	}); err != nil {
@@ -137,6 +140,7 @@ func buildRouteProbeOverview(ctx context.Context, store *probehistory.Store, win
 	}
 	for uuid, entry := range result.Entries {
 		counts := countsByEntry[uuid]
+		entry.Echo = orderedRouteProbeBuckets(counts.echo)
 		entry.Frame = orderedRouteProbeBuckets(counts.frame)
 		entry.Route = orderedRouteProbeBuckets(counts.route)
 	}

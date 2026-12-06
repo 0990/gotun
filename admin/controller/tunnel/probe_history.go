@@ -25,7 +25,7 @@ func ProbeHistory(mgr *tun.Manager) http.HandlerFunc {
 		f := probehistory.Filter{TunnelUUID: params.Get("uuid"), Kind: params.Get("kind"), Status: params.Get("status"), Limit: 50}
 		if routeUUID := params.Get("route_uuid"); routeUUID != "" {
 			entry, ok := mgr.GetRouteByUUID(routeUUID)
-			if !ok || entry.RouteCfg().Mode != tun.RouteModeInput {
+			if !ok {
 				reply(404, "智能路由入口不存在", nil)
 				return
 			}

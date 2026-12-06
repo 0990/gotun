@@ -8,23 +8,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/0990/gotun/core"
 	"github.com/sirupsen/logrus"
 )
 
-// routeService 智能路由入口 service，同时承载出口(output)/入口(input)两种模式。
+// routeService 智能路由入口，透明转发到首选成员。
 // 与 Server/Frpc/Frps 并列，是一个受 manager 管理的 Service。
 type routeService struct {
 	cfg      RouteConfig
 	mgr      *Manager
 	selector *routeSelector
-
-	// 出口模式专有
-	input        input
-	output       *failoverOutput
-	cryptoHelper *CryptoHelper
-
-	// 入口模式（透明转发）专有
 	listener net.Listener
 
 	bandwidth *BandwidthTracker
@@ -37,7 +29,7 @@ type routeService struct {
 	StatusX
 }
 
-// newRouteService 按模式构造智能路由 service（需要 manager 以解析 member）
+// newRouteService 构造智能路由入口（需要 manager 以解析 member）
 func newRouteService(cfg RouteConfig, mgr *Manager) (*routeService, error) {
 	if err := cfg.validateBasic(); err != nil {
 		return nil, err
@@ -56,32 +48,7 @@ func newRouteService(cfg RouteConfig, mgr *Manager) (*routeService, error) {
 		s.selector.quality = newRouteQualityMonitor(cfg, mgr, s.switchLog)
 	}
 
-	if cfg.Mode == RouteModeOutput {
-		if err := s.buildOutputMode(); err != nil {
-			return nil, err
-		}
-	}
-	// 入口模式的 listener 在 Run() 中建立
 	return s, nil
-}
-
-// buildOutputMode 构造出口模式：本地 input + 故障转移组合 output
-func (s *routeService) buildOutputMode() error {
-	input, err := newInput(s.cfg.Listen, s.cfg.InProtoCfg, NewUplinkCounter(s.cfg.Name, s.cfg.Listen), NewDownlinkCounter(s.cfg.Name, s.cfg.Listen))
-	if err != nil {
-		return err
-	}
-
-	// 入口自身不加解密（member 的 output 已含各自的加密），用空 crypto 配置
-	ch, err := NewCryptoHelper("", "", "", "", Extend{}, Extend{})
-	if err != nil {
-		return err
-	}
-
-	s.input = input
-	s.output = newFailoverOutput(s.cfg.Name, s.selector)
-	s.cryptoHelper = ch
-	return nil
 }
 
 func (s *routeService) Run() error {
@@ -95,10 +62,19 @@ func (s *routeService) Run() error {
 		s.SetStatus("disabled")
 		return nil
 	}
-	if s.cfg.Mode == RouteModeInput {
-		return s.runInputMode()
+	s.SetStatus("input run...")
+	lis, err := net.Listen("tcp", s.cfg.Listen)
+	if err != nil {
+		s.SetStatus(fmt.Sprintf("input run:%s", err.Error()))
+		return err
 	}
-	return s.runForwarder(s.input, s.output, s.handleOutputStream)
+	s.listener = lis
+	s.SetStatus("running")
+	go s.serveInput()
+	if s.selector.quality != nil {
+		go s.selector.quality.run()
+	}
+	return nil
 }
 
 // watchSwitch 轮询首选 member，发现变化时写入切换记录，直至 Close
@@ -122,29 +98,6 @@ func (s *routeService) watchSwitch() {
 			}
 		}
 	}
-}
-
-// 客户端与入口明文通信，出站流使用选中成员自己的加密和帧头配置。
-func (s *routeService) handleOutputStream(src core.IStream) {
-	defer src.Close()
-	s.cryptoHelper.forward(src, s.output.GetStreamWithCrypto)
-}
-
-// runInputMode 入口模式：裸 TCP 透明转发
-func (s *routeService) runInputMode() error {
-	s.SetStatus("input run...")
-	lis, err := net.Listen("tcp", s.cfg.Listen)
-	if err != nil {
-		s.SetStatus(fmt.Sprintf("input run:%s", err.Error()))
-		return err
-	}
-	s.listener = lis
-	s.SetStatus("running")
-	go s.serveInput()
-	if s.selector.quality != nil {
-		go s.selector.quality.run()
-	}
-	return nil
 }
 
 // serveInput 入口模式 accept 循环
@@ -212,15 +165,6 @@ func (s *routeService) Close() error {
 			s.selector.quality.close()
 		}
 		close(s.watchStop)
-		if s.cfg.Mode == RouteModeOutput {
-			if s.input != nil {
-				s.input.Close()
-			}
-			if s.output != nil {
-				s.output.Close()
-			}
-			return
-		}
 		if s.listener != nil {
 			s.listener.Close()
 		}
@@ -273,7 +217,7 @@ func (s *routeService) MemberHealth() map[string]string {
 	return out
 }
 
-// MemberQuality 返回完整业务路径快照；出口模式和旧版单跳入口没有此数据。
+// MemberQuality 返回完整业务路径快照；旧版单跳入口没有此数据。
 func (s *routeService) MemberQuality() map[string]RouteMemberQuality {
 	if s.selector.quality == nil {
 		return nil

@@ -40,7 +40,7 @@ func TestEntryProbeOverviewResponse(t *testing.T) {
 		t.Fatalf("入口探测接口时间或缓存头异常：%+v %+v", response.Data, res.Header())
 	}
 	entry := response.Data.Entries["entry-id"]
-	if entry == nil || entry.Current != "" || entry.Segments == nil || entry.Switches == nil || entry.Frame == nil || entry.Route == nil {
+	if entry == nil || entry.Current != "" || entry.Segments == nil || entry.Switches == nil || entry.Echo == nil || entry.Frame == nil || entry.Route == nil {
 		t.Fatalf("空入口应返回空数组结构：%s", res.Body.String())
 	}
 }

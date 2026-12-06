@@ -50,7 +50,7 @@ const routeFixture = (id) => ({
     name: "auto_" + id,
     disabled: false,
     status: "running",
-    listen: "socks5x@[2001:db8::1]:1088",
+    listen: "[2001:db8::1]:1088",
     members: [tunnels[0].name, tunnels[1].name],
     preferred_member: tunnels[0].name,
     member_health: { [tunnels[0].name]: "up", [tunnels[1].name]: "unknown" },
@@ -59,8 +59,7 @@ const primaryMemberName = tunnels[0].name;
 const backupMemberName = tunnels[1].name;
 const records = {
     tunnel: tunnels,
-    route_output: [routeFixture("output")],
-    route_input: [{ ...routeFixture("input"), listen: "[2001:db8::1]:1088", policy: "quality",
+    route_input: [{ ...routeFixture("input"), policy: "quality",
         quality: { download_url: "https://speed.cloudflare.com/__down?bytes=16384", connectivity_url: "https://www.gstatic.com/generate_204", download_status: 200, connectivity_status: 204, download_bytes: 16384, interval_sec: 30, timeout_ms: 5000, normal_ms: 2000 },
         member_quality: { [tunnels[0].name]: { status: "normal", samples: 12, bad_samples: 2, consecutive_failures: 0, last_duration_ms: 800 }, [tunnels[1].name]: { status: "failed", samples: 12, bad_samples: 4, consecutive_failures: 2, last_duration_ms: 5000, last_error: "完整路径探测超时，需要检查代理协商以及最终下载目标是否可达" } },
     }],
@@ -194,27 +193,27 @@ const server = http.createServer(async (req, res) => {
                 const frame = Array.from({ length: count }, (_, index) => ({ index, status: "normal", count: 3 }));
                 frame.push({ index: count - 1, status: "failed", count: 1 });
                 const route = Array.from({ length: count / 3 }, (_, index) => ({ index: index * 3 + 2, status: index > count / 3 - 4 ? "slow" : "normal", count: 1 }));
+                const echo = Array.from({ length: count }, (_, index) => ({ index, status: "normal", count: 20 }));
+                for (const index of [5, 13, 21, 29]) {
+                    echo[index].count -= 2;
+                    echo.push({index, status: index === 13 ? "failed" : "slow", count: 2});
+                }
                 if (kind === "route_input") return json(res, { code: 200, data: {
                     since_ms: overviewStart, until_ms: overviewStart + 600000, step_ms: 10000,
                     entries: {
-                        input: { current: backupMemberName, frame: frame.filter(bucket => bucket.index >= 2), route, segments: [
+                        input: { current: backupMemberName, echo: echo.filter(bucket => bucket.index >= 2), frame: frame.filter(bucket => bucket.index >= 2), route, segments: [
                             { since_ms: overviewStart + 20000, until_ms: routeSwitchTime, member: primaryMemberName },
                             { since_ms: routeSwitchTime, until_ms: overviewStart + 600000, member: backupMemberName },
                         ], switches: [
                             { at_ms: overviewStart + 20000, from: "", to: primaryMemberName, reason: "选择首选线路" },
                             { at_ms: routeSwitchTime, from: primaryMemberName, to: backupMemberName, reason: routeSwitchReason },
                         ] },
-                        priority: { current: primaryMemberName, frame, route, segments: [
+                        priority: { current: primaryMemberName, echo, frame, route, segments: [
                             { since_ms: overviewStart, until_ms: overviewStart + 600000, member: primaryMemberName },
                         ], switches: [] },
-                        legacy: { current: primaryMemberName, frame: [], route: [], segments: [], switches: [] },
+                        legacy: { current: primaryMemberName, echo: [], frame: [], route: [], segments: [], switches: [] },
                     },
                 } });
-                const echo = Array.from({ length: count }, (_, index) => ({ index, status: "normal", count: 20 }));
-                for (const index of [5, 13, 21, 29]) {
-                    echo[index].count -= 2;
-                    echo.push({index, status: index === 13 ? "failed" : "slow", count: 2});
-                }
                 return json(res, { code: 200, data: {
                     since_ms: overviewStart, until_ms: overviewStart + 300000, step_ms: 10000,
                     tunnels: { a: { frame, route, echo,
@@ -293,7 +292,7 @@ const server = http.createServer(async (req, res) => {
             const component = url.searchParams.get("path");
             assert.match(
                 component,
-                /^\/(layout\/default|shared\/(probe_history|probe_overview|route_advice|tunnel_form)|tunnel\/(list|create|edit)|route_(input|output)\/list|service\/list)$/,
+                /^\/(layout\/default|shared\/(probe_history|probe_overview|route_advice|tunnel_form)|tunnel\/(list|create|edit)|route_input\/list|service\/list)$/,
             );
             file = path.join(root, "admin/view", component + ".html");
         } else if (url.pathname === "/login") file = path.join(root, "admin/view/login.html");
@@ -360,7 +359,7 @@ async function main() {
                     .reduce((total, value, index) => total + value * [0.2126, 0.7152, 0.0722][index], 0);
             const rgb = (color) => (color.match(/[\d.]+/g) || []).map(Number);
             const selectors =
-                ".g-version,.g-nav-caption,.g-nav-link,.g-page-heading p,.g-summary>div>span,.g-refresh,.g-segmented button,.g-desktop-table th,.g-name,.g-subtext,.g-proto,.g-endpoint,.g-quality small,.g-page-note,.g-member-name,.g-form-note,.g-detail-key,.g-field>span,.g-advanced summary,.g-bottom-nav button,.ivu-form-item-label,.ivu-select-placeholder";
+                ".g-version,.g-nav-link,.g-page-heading p,.g-summary>div>span,.g-refresh,.g-segmented button,.g-desktop-table th,.g-name,.g-subtext,.g-proto,.g-endpoint,.g-quality small,.g-page-note,.g-member-name,.g-form-note,.g-detail-key,.g-field>span,.g-advanced summary,.g-bottom-nav button,.ivu-form-item-label,.ivu-select-placeholder";
             return [...document.querySelectorAll(selectors)]
                 .filter((el) => el.getClientRects().length && el.textContent.trim())
                 .flatMap((el) => {
@@ -403,8 +402,14 @@ async function main() {
         assert.ok((await page.locator(".g-route-input-table tbody tr").first().boundingBox()).y < 180, "桌面首条入口应出现在顶部 180px 内");
         assert.equal(await entryChart.locator(".g-route-probe-current > strong").textContent(), backupMemberName);
         assert.equal(await selectionTrack.locator(".g-probe-member-band").count(), 2);
-        assert.equal(await entryChart.locator(".g-probe-switch-marker").count(), 3, "切换竖线应在三条图对齐");
+        assert.equal(await entryChart.locator(".g-probe-switch-marker").count(), 4, "切换竖线应在四条图对齐");
         assert.deepEqual(await entryChart.locator(".g-probe-ticks span").allTextContents(), ["11:34", "11:39", "11:44"]);
+        const entryEcho = entryChart.locator(".g-probe-echo");
+        assert.equal(await entryEcho.evaluate(el => getComputedStyle(el).getPropertyValue("--g-probe-count").trim()), "60");
+        assert.equal((await entryEcho.boundingBox()).x, (await selectionTrack.boundingBox()).x);
+        await entryEcho.focus();
+        await entryChart.locator(".g-probe-reading").filter({ hasText: "Echo 端到端" }).getByText("正常 20 次", { exact: true }).waitFor();
+        await entryEcho.press("Escape");
         const selectionWidth = (await selectionTrack.boundingBox()).width;
         await selectionTrack.hover({ position: { x: selectionWidth * 0.5 / 60, y: 10 } });
         await entryChart.locator(".g-probe-tooltip").getByText("未知", { exact: true }).waitFor();
@@ -470,6 +475,7 @@ async function main() {
         await closeProbe();
         const legacyCard = page.locator(".g-card").filter({ has: page.getByRole("button", { name: "auto_legacy", exact: true }) });
         const legacyChart = legacyCard.locator(".g-probe-overview");
+        await legacyChart.locator(".g-probe-echo").getByText("暂无探测记录", { exact: true }).waitFor();
         await legacyChart.getByText("暂无首选记录", { exact: true }).waitFor();
         await legacyChart.getByText("旧版单跳入口", { exact: true }).waitFor();
         await overflow();
@@ -543,7 +549,7 @@ async function main() {
             }));
         assert.equal(echoCenters.length, 5);
         assert.ok(Math.max(...echoCenters) - Math.min(...echoCenters) < 2, "桌面端 Echo 标题、三项指标和质量详情应在同一行");
-        assert.equal(await page.locator(".g-nav-link").count(),4);
+        assert.equal(await page.locator(".g-nav-link").count(), 3);
         assert.equal(await overview.getByText("Echo 端到端",{exact:true}).count(),1);
         assert.equal(await overview.getByText("HTTPS 探测",{exact:false}).count(),1);
         assert.equal((await echoTrack.boundingBox()).x,(await frameTrack.boundingBox()).x);
@@ -826,13 +832,13 @@ async function main() {
         await modal().locator(".ivu-switch").click();
         await page.waitForFunction(() => document.body.innerText.includes("已开启，每秒探测"));
         await modal().locator(".ivu-modal-close").click();
-        await page.locator(".g-bottom-nav").getByText("路由出口", { exact: true }).click();
-        await page.locator(".g-page-heading h1").getByText("智能路由 · 出口", { exact: true }).waitFor();
+        assert.equal(await page.locator(".g-bottom-nav button").count(), 3);
+        await page.locator(".g-bottom-nav").getByText("路由入口", { exact: true }).click();
+        await page.locator(".g-page-heading h1").getByText("智能路由 · 入口", { exact: true }).waitFor();
         const count = probeCount;
         await new Promise((resolve) => setTimeout(resolve, 1100));
         assert.equal(probeCount, count, "离开页面后探测未停止");
         for (const [kind, label] of [
-            ["route_output", "路由出口"],
             ["route_input", "路由入口"],
             ["service", "服务"],
         ]) {
@@ -1011,7 +1017,7 @@ async function main() {
         await overflow();
         assert.deepEqual(errors, [], "浏览器运行错误");
         console.log(
-            "通过：四个页面、9 种宽度、文字对比度与地址字号、长 IPv6、默认运行中筛选、隧道 Echo、单跳、HTTPS 三轨图/跨时区/刷新重试、入口首选隧道/切换标记/策略说明、探测状态时间图/放大/入口线路/自定义时间区间/筛选/翻页、搜索筛选、保存失败重试、真实字段、四种服务、成员排序、两种入口策略共用探测配置与切换保留、优先级状态、旧版兼容提示、启停失败回退、导入导出、克隆删除、SOCKS5 双阶段检测、MTR 关闭与探测清理。",
+            "通过：三个页面、9 种宽度、文字对比度与地址字号、长 IPv6、默认运行中筛选、隧道 Echo、单跳、HTTPS 三轨图/跨时区/刷新重试、入口首选隧道/Echo/切换标记/策略说明、探测状态时间图/放大/入口线路/自定义时间区间/筛选/翻页、搜索筛选、保存失败重试、真实字段、四种服务、成员排序、两种入口策略共用探测配置与切换保留、优先级状态、旧版兼容提示、启停失败回退、导入导出、克隆删除、SOCKS5 双阶段检测、MTR 关闭与探测清理。",
         );
     } finally {
         await browser.close();

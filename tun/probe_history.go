@@ -82,7 +82,7 @@ func (m *Manager) RecentProbeOverview(ctx context.Context) (probehistory.Overvie
 		}
 	}
 	// 入口启停后依然显示配置来源，区分没有探测样本和未加入完整链路入口。
-	for _, route := range m.AllRoute(RouteModeInput) {
+	for _, route := range m.AllRoute() {
 		cfg := route.RouteCfg()
 		if !cfg.usesFullPathProbe() {
 			continue

@@ -66,7 +66,7 @@ func (s *Frpc) handleWorkerStream(src core.IStream) {
 		logrus.WithError(err).Error("准备工作连接失败")
 		return
 	}
-	s.cryptoHelper.forward(src, s.openStream)
+	s.cryptoHelper.forward(src, s.output.GetStream)
 }
 
 func (s *Frpc) sayHelloAndWait(src core.IStream) error {

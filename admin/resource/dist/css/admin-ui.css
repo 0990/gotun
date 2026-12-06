@@ -116,12 +116,7 @@ a:focus-visible {
 }
 .g-rail .g-brand {
     padding: 0 10px;
-}
-.g-nav-caption {
-    margin: 48px 14px 17px;
-    font-size: 11px;
-    color: var(--g-secondary);
-    letter-spacing: 1.8px;
+    margin-bottom: 24px;
 }
 .g-nav-link {
     display: flex;
@@ -2256,9 +2251,7 @@ a:focus-visible {
 @media (min-width: 901px) {
     .g-compact-shell .g-rail { width: 196px; padding: 24px 13px 13px; }
     .g-compact-shell .g-workspace { margin-left: 196px; }
-    .g-compact-shell .g-topbar,
-    .g-compact-shell .g-nav-caption { display: none; }
-    .g-compact-shell .g-rail .g-brand { margin-bottom: 24px; }
+    .g-compact-shell .g-topbar { display: none; }
     .g-compact-shell .g-nav-link { min-height: 42px; margin: 2px 0; padding: 8px 10px; }
     .g-compact-shell .g-rail-bottom { padding: 12px 0 0; }
     .g-compact-shell .g-server { margin-bottom: 10px; padding: 8px; }

@@ -113,14 +113,14 @@ func (s *Frps) handleInputStream(src core.IStream) {
 	s.cryptoHelper.forward(src, s.openWorker)
 }
 
-func (s *Frps) openWorker() (core.IStream, *CryptoHelper, error) {
+func (s *Frps) openWorker() (core.IStream, error) {
 	ctl, ok := s.ctlMgr.Get()
 	if !ok {
-		return nil, nil, errors.New("no controller")
+		return nil, errors.New("no controller")
 	}
 	dst, err := ctl.GetWorkConn()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	// 通知对端开始工作后，再按业务流协议发送握手。
 	rw, err := s.cryptoHelper.DstReaderWriter(dst)
@@ -129,9 +129,9 @@ func (s *Frps) openWorker() (core.IStream, *CryptoHelper, error) {
 	}
 	if err != nil {
 		dst.Close()
-		return nil, nil, err
+		return nil, err
 	}
-	return dst, s.cryptoHelper, nil
+	return dst, nil
 }
 
 func (s *Frps) QualitySummary() QualitySummary {

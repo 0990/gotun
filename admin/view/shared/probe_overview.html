@@ -152,10 +152,10 @@ module.exports = {
             if (!this.overview) return [];
             const series = this.series || {};
             const tracks = [];
+            if (this.selection || this.probe.enabled || series.echo) tracks.push({ kind: "echo", label: "Echo 端到端" });
             if (this.selection) {
                 tracks.push({ kind: "frame", label: "帧探测" }, { kind: "route", label: "完整链路探测" });
             } else {
-                if (this.probe.enabled || series.echo) tracks.push({ kind: "echo", label: "Echo 端到端" });
                 if (this.isUDP) {
                     if (this.probe.udp_hop || series.udp_hop) tracks.push({ kind: "udp_hop", label: "UDP 单跳" });
                     if ((this.probe.enabled && this.probe.dns) || series.dns) tracks.push({ kind: "dns", label: "DNS 探测" });

@@ -44,6 +44,7 @@ async function main(){
     for(const proto of ["tcp","udp"]){
         save(proto+".tun",{uuid:proto,name:proto,input:proto+"@"+local,output:proto+"@"+echo,probe:{enabled:true,echo_only:true,group:"测试线路",interval_ms:200,timeout_ms:600}});
     }
+    save("entry.route",{uuid:"entry",name:"entry",mode:"input",listen:"127.0.0.1:0",members:["tcp"]});
     const proc=spawn(path.resolve(process.argv[2]),[],{cwd:root,windowsHide:true,stdio:"ignore"});
     let browser;
     try{
@@ -137,12 +138,23 @@ async function main(){
         await page.goto(base+"/#/tunnel/edit?name=tcp");
         assert.equal(await page.getByRole("checkbox",{name:/通过 HTTP CONNECT/}).isChecked(),true);
         assert.equal(await page.getByPlaceholder("127.0.0.1:8082").inputValue(),echo);
+        // 用真实落盘的 Echo 验证首选线路的十分钟视图，旧版单跳入口也应展示。
+        await page.waitForFunction(async()=>{
+            const result=await (await fetch("/api/route_input/probe_overview")).json();
+            const entry=result.data.entries.entry;
+            return entry.current==="tcp" && entry.echo.some(b=>b.status==="normal" && b.count>0);
+        },null,{polling:500,timeout:25000});
+        await page.goto(base+"/#/route_input/list");
+        const entryEcho=page.locator(".g-route-input-table .g-probe-echo");
+        await entryEcho.waitFor();
+        assert.equal(await entryEcho.locator(".g-probe-empty-label").count(),0);
+        assert.equal(await entryEcho.evaluate(el=>getComputedStyle(el).getPropertyValue("--g-probe-count").trim()),"60");
         await page.goto(base+"/link-guide.html");
         await page.locator("#policy").waitFor();
         await page.setViewportSize({width:320,height:820});
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"说明书溢出");
         assert.deepEqual(errors,[]);
-        console.log("通过：真实回环 TCP/UDP、HTTP CONNECT 回声与首包、单条详情和跨隧道对比、嵌入页面、历史图、320/390/1360 布局、编辑持久化与说明书。");
+        console.log("通过：真实回环 TCP/UDP、入口首选线路 Echo、HTTP CONNECT 回声与首包、单条详情和跨隧道对比、嵌入页面、历史图、320/390/1360 布局、编辑持久化与说明书。");
     }finally{
         if(browser)await browser.close();
         if(proc.exitCode===null){const done=new Promise(resolve=>proc.once("exit",resolve));proc.kill();await done;}

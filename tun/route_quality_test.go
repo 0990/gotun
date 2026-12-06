@@ -227,7 +227,6 @@ func TestRouteQualityConfigAndPersistence(t *testing.T) {
 		"负数失败次数": func(c *RouteConfig) { c.Quality.FailoverFailures = -1 },
 		"负数恢复次数": func(c *RouteConfig) { c.Quality.RecoverySuccesses = -1 },
 		"负数冷却":   func(c *RouteConfig) { seconds := -1; c.Quality.SwitchCooldownSec = &seconds },
-		"出口模式":   func(c *RouteConfig) { c.Mode = RouteModeOutput; c.Listen = "tcp@127.0.0.1:0" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := base

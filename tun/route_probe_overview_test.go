@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0990/gotun/pkg/linkprobe"
 	"github.com/0990/gotun/pkg/probehistory"
 )
 
@@ -47,6 +48,22 @@ func TestRouteProbeOverviewProjectsSamplesBySwitchTime(t *testing.T) {
 	add(31051, "b-id", "entry-a", "failed", probehistory.SkippedRouteError)
 	add(32000, "b-id", "entry-b", "failed", "")
 	add(32000, "b-id", "legacy", "failed", "")
+	link := func(ms int, uuid, series string, step int, stats linkprobe.Stats) {
+		t.Helper()
+		if err := store.RecordLink(uuid, series, step, start.Add(time.Duration(ms)*time.Millisecond), stats); err != nil {
+			t.Fatal(err)
+		}
+	}
+	normal := linkprobe.Stats{Count: 3}
+	link(1000, "a-id", "echo", 10, normal)
+	link(21000, "a-id", "echo", 10, linkprobe.Stats{Count: 20, Failed: 1, Slow: 2})
+	link(21000, "a-id", "hop", 10, normal)
+	link(21000, "a-id", "echo", 60, normal)
+	link(31049, "a-id", "echo", 10, normal)
+	link(31050, "a-id", "echo", 10, normal)
+	link(31050, "b-id", "echo", 10, linkprobe.Stats{Count: 2, Slow: 1})
+	link(35000, "b-id", "echo", 10, normal)
+	link(600000, "b-id", "echo", 10, normal)
 	if err := store.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +94,16 @@ func TestRouteProbeOverviewProjectsSamplesBySwitchTime(t *testing.T) {
 	if !reflect.DeepEqual(first.Segments, wantSegments) || len(first.Switches) != 3 || first.Switches[1].AtMS != window.SinceMS+31050 || first.Switches[1].Reason != "故障转移" {
 		t.Fatalf("首选时间段或切换事件错误：%+v", first)
 	}
+	wantEcho := []probehistory.TimelineBucket{
+		{Index: 2, Status: "failed", Count: 1},
+		{Index: 2, Status: "normal", Count: 17},
+		{Index: 2, Status: "slow", Count: 2},
+		{Index: 3, Status: "normal", Count: 4},
+		{Index: 3, Status: "slow", Count: 1},
+	}
+	if !reflect.DeepEqual(first.Echo, wantEcho) || !reflect.DeepEqual(second.Echo, legacy.Echo) || len(legacy.Echo) != 2 {
+		t.Fatalf("Echo 应按首选时间段汇总，兼容旧版入口：%+v %+v %+v", first.Echo, second.Echo, legacy.Echo)
+	}
 	wantFrame := []probehistory.TimelineBucket{
 		{Index: 2, Status: "normal", Count: 1},
 		{Index: 3, Status: "failed", Count: 1},
@@ -93,14 +120,14 @@ func TestRouteProbeOverviewProjectsSamplesBySwitchTime(t *testing.T) {
 		t.Fatalf("窗口开始前的首选应覆盖窗口且不显示旧事件：%+v", second)
 	}
 	if !reflect.DeepEqual(second.Route, []probehistory.TimelineBucket{{Index: 3, Status: "failed", Count: 1}}) || len(legacy.Route) != 0 || !reflect.DeepEqual(legacy.Frame, second.Frame) {
-		t.Fatalf("完整链路应按入口隔离，旧版入口只展示帧探测：%+v %+v", second, legacy)
+		t.Fatalf("完整链路应按入口隔离，旧版入口不展示完整链路探测：%+v %+v", second, legacy)
 	}
-	if len(unknown.Segments) != 0 || len(unknown.Frame) != 0 || len(unknown.Route) != 0 {
+	if len(unknown.Segments) != 0 || len(unknown.Echo) != 0 || len(unknown.Frame) != 0 || len(unknown.Route) != 0 {
 		t.Fatalf("历史未知时不能用当前首选补整段：%+v", unknown)
 	}
 }
 
-func TestRecentRouteProbeOverviewOmitsDisabledPreferenceAndOutput(t *testing.T) {
+func TestRecentRouteProbeOverviewOmitsDisabledPreference(t *testing.T) {
 	m := NewManager(t.TempDir())
 	if err := m.OpenProbeHistory(); err != nil {
 		t.Fatal(err)
@@ -114,7 +141,6 @@ func TestRecentRouteProbeOverviewOmitsDisabledPreferenceAndOutput(t *testing.T) 
 		selector:  newRouteSelector(m, []string{"member"}),
 		switchLog: &routeSwitchLog{events: []RouteSwitchEvent{{Time: time.Now().Add(-time.Minute), To: "member"}}},
 	}
-	m.routes["output"] = &routeService{cfg: RouteConfig{UUID: "output-id", Mode: RouteModeOutput}}
 
 	overview, err := m.RecentRouteProbeOverview(context.Background())
 	if err != nil {
@@ -122,7 +148,7 @@ func TestRecentRouteProbeOverviewOmitsDisabledPreferenceAndOutput(t *testing.T) 
 	}
 	entry := overview.Entries["disabled-id"]
 	if len(overview.Entries) != 1 || entry == nil || entry.Current != "" || len(entry.Segments) != 0 || len(entry.Switches) != 0 {
-		t.Fatalf("停用入口不应展示首选，出口不应出现在入口视图：%+v %+v", overview, entry)
+		t.Fatalf("停用入口不应展示首选：%+v %+v", overview, entry)
 	}
 }
 

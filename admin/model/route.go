@@ -4,13 +4,11 @@ import "github.com/0990/gotun/tun"
 
 // Route 智能路由入口（管理 API DTO）
 type Route struct {
-	UUID     string `json:"uuid"`
-	Name     string `json:"name"`
-	Disabled bool   `json:"disabled"`
-	Mode     string `json:"mode"` // output|input
-	Listen   string `json:"listen"`
-	// InProtoCfg 出口模式的入口监听协议扩展配置（如 socks5x 认证/超时）；input 模式为空
-	InProtoCfg    string                            `json:"in_proto_cfg"`
+	UUID          string                            `json:"uuid"`
+	Name          string                            `json:"name"`
+	Disabled      bool                              `json:"disabled"`
+	Mode          string                            `json:"mode"`
+	Listen        string                            `json:"listen"`
 	Members       []string                          `json:"members"`
 	Policy        string                            `json:"policy"`
 	Quality       tun.RouteQualityConfig            `json:"quality"`

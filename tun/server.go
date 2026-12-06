@@ -56,9 +56,16 @@ func newOutputService(cfg Config, out output, c *CryptoHelper) outputService {
 }
 
 func (s *Server) Run() error {
-	if err := s.runForwarder(s.input, s.output, s.handleInputStream); err != nil {
+	if err := s.runStage("output", s.output.Run); err != nil {
 		return err
 	}
+	if err := s.runStage("input", func() error {
+		s.input.SetOnNewStream(s.handleInputStream)
+		return s.input.Run()
+	}); err != nil {
+		return err
+	}
+	s.SetStatus("running")
 	if s.links != nil {
 		if ready := s.links.mgr.linkReady; ready != nil {
 			go func() {
@@ -73,20 +80,6 @@ func (s *Server) Run() error {
 		}
 	}
 	s.startProbe()
-	return nil
-}
-
-func (s *StatusX) runForwarder(in input, out output, handle func(core.IStream)) error {
-	if err := s.runStage("output", out.Run); err != nil {
-		return err
-	}
-	if err := s.runStage("input", func() error {
-		in.SetOnNewStream(handle)
-		return in.Run()
-	}); err != nil {
-		return err
-	}
-	s.SetStatus("running")
 	return nil
 }
 
@@ -115,16 +108,11 @@ func (s *outputService) Cfg() Config {
 
 func (s *outputService) handleInputStream(src core.IStream) {
 	defer src.Close()
-	s.cryptoHelper.forward(src, s.openStream)
+	s.cryptoHelper.forward(src, s.output.GetStream)
 }
 
-func (s *outputService) openStream() (core.IStream, *CryptoHelper, error) {
-	dst, err := s.output.GetStream()
-	return dst, s.cryptoHelper, err
-}
-
-// 控制流在本端终止，只有业务流需要拨号。路由顺延时，出口和加密配置必须来自同一成员。
-func (c *CryptoHelper) forward(src core.IStream, open func() (core.IStream, *CryptoHelper, error)) {
+// 控制流在本端终止，只有业务流需要拨号。
+func (c *CryptoHelper) forward(src core.IStream, open func() (core.IStream, error)) {
 	srcStream, role, err := c.WrapSrcWithRole(src)
 	if err != nil {
 		logrus.WithError(err).Error("封装入口流失败")
@@ -145,16 +133,13 @@ func (c *CryptoHelper) forward(src core.IStream, open func() (core.IStream, *Cry
 		}
 		return
 	}
-	dst, helper, err := open()
+	dst, err := open()
 	if err != nil {
 		logrus.WithError(err).Error("打开出口流失败")
 		return
 	}
 	defer dst.Close()
-	if helper == nil {
-		helper = c
-	}
-	dstStream, err := helper.WrapDst(dst)
+	dstStream, err := c.WrapDst(dst)
 	if err != nil {
 		logrus.WithError(err).Error("封装出口流失败")
 		return

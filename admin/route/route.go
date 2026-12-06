@@ -82,15 +82,12 @@ func Register(assets embed.FS, listen string, mgr *tun.Manager, svcMgr *service.
 	protected("/api/tunnel/bandwidth", tunnel.Bandwidth(mgr))
 	protected("/api/tunnel/mtr/stream", tunnel.MTRStream(mgr))
 
-	for _, mode := range []string{tun.RouteModeOutput, tun.RouteModeInput} {
-		prefix := "/api/route_" + mode + "/"
-		protected(prefix+"list", routectl.List(mgr, mode, version))
-		protected(prefix+"create", routectl.Create(mgr, mode))
-		protected(prefix+"edit", routectl.Edit(mgr, mode))
-		protected(prefix+"delete", routectl.Delete(mgr, mode))
-		protected(prefix+"set_disabled", routectl.SetDisabled(mgr, mode))
-		protected(prefix+"switch_log", routectl.SwitchLog(mgr, mode))
-	}
+	protected("/api/route_input/list", routectl.List(mgr, version))
+	protected("/api/route_input/create", routectl.Create(mgr))
+	protected("/api/route_input/edit", routectl.Edit(mgr))
+	protected("/api/route_input/delete", routectl.Delete(mgr))
+	protected("/api/route_input/set_disabled", routectl.SetDisabled(mgr))
+	protected("/api/route_input/switch_log", routectl.SwitchLog(mgr))
 	protected("GET /api/route_input/probe_overview", routectl.ProbeOverview(mgr))
 
 	// Route tag service（内置服务实例）
