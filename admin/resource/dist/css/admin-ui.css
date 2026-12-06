@@ -137,7 +137,6 @@ a:focus-visible {
 .g-nav-link.active {
     color: #075b40;
     background: var(--g-pale);
-    font-weight: 600;
 }
 .g-rail-bottom {
     margin-top: auto;
@@ -2262,6 +2261,7 @@ a:focus-visible {
 }
 @media (min-width: 901px) and (max-width: 1180px) {
     .g-compact-shell .g-rail { width: 168px; padding-inline: 10px; }
+    .g-compact-shell .g-nav-link { gap: 8px; padding-inline: 6px; }
     .g-compact-shell .g-workspace { margin-left: 168px; }
     .g-compact-shell .g-main { padding-inline: 18px; }
 }

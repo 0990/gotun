@@ -248,7 +248,7 @@ module.exports = {
     },
     computed: {
         compactList: function () {
-            return this.$route.name === "tunnel_list" || this.$route.name === "route_input_list";
+            return this.menu.some(item => item.name === this.$route.name);
         },
         activeMenu: function () {
             const name = this.$route.name || "";

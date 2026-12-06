@@ -9,12 +9,12 @@
         ></g-page-heading>
         <g-summary :rows="main_data" unit="服务" :loading="listLoading" @refresh="tableData"></g-summary>
 
+        <g-list-toolbar v-model="searchText" :filter.sync="statusFilter" :counts="listCounts">
+            <button class="g-tools-button" @click="tableData">
+                <g-icon name="refresh"></g-icon>刷新
+            </button>
+        </g-list-toolbar>
         <section class="g-panel" aria-label="内置服务列表">
-            <g-list-toolbar v-model="searchText" :filter.sync="statusFilter" :counts="listCounts"
-                ><button class="g-tools-button" @click="tableData">
-                    <g-icon name="refresh"></g-icon>刷新
-                </button></g-list-toolbar
-            >
             <g-list-feedback
                 :loading="listLoading && !main_data.length"
                 :error="listError"

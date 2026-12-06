@@ -396,6 +396,25 @@ async function main() {
             await modal().waitFor({ state: "hidden" });
         };
         await goto("route_input");
+        // 切换主菜单时只改变高亮，导航的位置、尺寸和文字样式应保持稳定。
+        for (const width of [390, 1024, 1440]) {
+            await page.setViewportSize({ width, height: 1050 });
+            const buttons = page.locator(width > 900 ? ".g-nav-link" : ".g-bottom-nav button");
+            const metrics = () => buttons.evaluateAll(items => items.map(item => {
+                const { x, y, width, height } = item.getBoundingClientRect();
+                const { fontSize, fontWeight } = getComputedStyle(item);
+                return { x, y, width, height, fontSize, fontWeight };
+            }));
+            const initial = await metrics();
+            const heading = page.locator(".g-page-heading h1");
+            const titleSize = await heading.evaluate(el => getComputedStyle(el).fontSize);
+            for (const [index, title] of [[2, "内置服务"], [0, "隧道管理"], [1, "智能路由 · 入口"]]) {
+                await buttons.nth(index).click();
+                await heading.getByText(title, { exact: true }).waitFor();
+                assert.deepEqual(await metrics(), initial, width + "px 切换到" + title + "时导航跳动");
+                assert.equal(await heading.evaluate(el => getComputedStyle(el).fontSize), titleSize);
+            }
+        }
         const entryChart = page.locator(".g-route-input-table tbody tr").first().locator(".g-probe-overview");
         const selectionTrack = entryChart.locator(".g-probe-selection");
         await selectionTrack.waitFor();
