@@ -22,7 +22,7 @@ tcp/udp转发器，可将明文流量转换为加密流量在公网上传输，�
 web_listen: 0.0.0.0:8080
 # web登录账号
 web_username: admin
-# web登录密码
+# web登录密码，省略或留空时关闭鉴权
 web_password: admin
 # 每小时登录失败限制次数
 web_login_fail_limit_in_hour: 10

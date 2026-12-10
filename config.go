@@ -73,7 +73,7 @@ func addComments(node *yaml.Node) {
 		case "web_username":
 			key.HeadComment = "web登录账号"
 		case "web_password":
-			key.HeadComment = "web登录密码"
+			key.HeadComment = "web登录密码，省略或留空时关闭鉴权"
 		case "web_login_fail_limit_in_hour":
 			key.HeadComment = "每小时登录失败限制次数"
 		case "log_level":

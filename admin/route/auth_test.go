@@ -16,7 +16,10 @@ import (
 
 func TestAuthLoginFlowAndPersistence(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config", "app.yaml")
-	manager := NewAuthManager(configPath, "admin", "secret", 3)
+	manager := NewAuthManager(configPath, "", "secret", 3)
+	if !manager.IsEnabled() {
+		t.Fatal("auth should be enabled when only a password is configured")
+	}
 
 	nonce := issueTestChallenge(t, manager, "admin", "127.0.0.1:12345")
 	cookie := loginWithProof(t, manager, "admin", "secret", nonce, "127.0.0.1:12345")
@@ -38,6 +41,26 @@ func TestAuthLoginFlowAndPersistence(t *testing.T) {
 	}
 
 	checkSessionAuthenticated(t, reloaded, cookie, false, "")
+}
+
+func TestAuthDisabledWithoutPassword(t *testing.T) {
+	configDir := t.TempDir()
+	manager := NewAuthManager(filepath.Join(configDir, "app.yaml"), "admin", "", 3)
+	if manager.IsEnabled() {
+		t.Fatal("auth should be disabled when no password is configured")
+	}
+	checkSessionAuthenticated(t, manager, nil, true, "")
+
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	request.AddCookie(&http.Cookie{Name: authCookieName, Value: "old-session"})
+	response := httptest.NewRecorder()
+	manager.HandleLogout(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("logout status = %d, want %d", response.Code, http.StatusOK)
+	}
+	if _, err := os.Stat(filepath.Join(configDir, authStateFileName)); !os.IsNotExist(err) {
+		t.Fatalf("auth state should not be created, stat error = %v", err)
+	}
 }
 
 func TestAuthLoginLockout(t *testing.T) {

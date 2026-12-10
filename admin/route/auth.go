@@ -1,6 +1,7 @@
 package route
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -97,10 +98,10 @@ type signedChallenge struct {
 
 func NewAuthManager(configPath string, username string, password string, maxFailedAttempts int) *AuthManager {
 	manager := &AuthManager{
-		username:          username,
+		username:          cmp.Or(username, "admin"),
 		password:          password,
 		realm:             authRealm,
-		authEnabled:       username != "" && password != "",
+		authEnabled:       password != "",
 		maxFailedAttempts: maxFailedAttempts,
 		statePath:         resolveAuthStatePath(configPath),
 		challenges:        make(map[string]*authChallengeState),
@@ -406,7 +407,7 @@ func (a *AuthManager) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if cookie, err := r.Cookie(authCookieName); err == nil && cookie.Value != "" {
+	if cookie, err := r.Cookie(authCookieName); a.authEnabled && err == nil && cookie.Value != "" {
 		a.mu.Lock()
 		delete(a.sessions, cookie.Value)
 		if err := a.saveStateLocked(); err != nil {

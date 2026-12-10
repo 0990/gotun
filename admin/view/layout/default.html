@@ -25,7 +25,7 @@
                 <div class="g-server">
                     <strong><span class="g-dot"></span>当前实例</strong>{{ instanceHost }}
                 </div>
-                <g-session-account v-if="compactList" :username="sessionUsername" @logout="invokeLogout"></g-session-account>
+                <g-session-account v-if="compactList && sessionUsername" :username="sessionUsername" @logout="invokeLogout"></g-session-account>
                 <template v-else>轻量连接，自由通达。</template>
             </div>
         </aside>
@@ -37,7 +37,7 @@
                 <a href="#/tunnel/list" class="g-brand g-mobile-brand"
                     ><span class="g-brand-mark"><g-icon name="tunnel"></g-icon></span>gotun</a
                 >
-                <g-session-account :username="sessionUsername" @logout="invokeLogout"></g-session-account>
+                <g-session-account v-if="sessionUsername" :username="sessionUsername" @logout="invokeLogout"></g-session-account>
             </header>
             <main class="g-main"><router-view></router-view></main>
         </div>
