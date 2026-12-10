@@ -194,10 +194,14 @@ const server = http.createServer(async (req, res) => {
                 frame.push({ index: count - 1, status: "failed", count: 1 });
                 const route = Array.from({ length: count / 3 }, (_, index) => ({ index: index * 3 + 2, status: index > count / 3 - 4 ? "slow" : "normal", count: 1 }));
                 const echo = Array.from({ length: count }, (_, index) => ({ index, status: "normal", count: 20 }));
-                for (const index of [5, 13, 21, 29]) {
-                    echo[index].count -= 2;
-                    echo.push({index, status: index === 13 ? "failed" : "slow", count: 2});
+                for (const [index, status, samples] of [
+                    [5, "slow", 2], [8, "slow", 4], [8, "failed", 1], [13, "failed", 2],
+                    [17, "failed", 2], [21, "slow", 4], [29, "slow", 2],
+                ]) {
+                    echo[index].count -= samples;
+                    echo.push({ index, status, count: samples });
                 }
+                echo[17].count++; // 同格 2 次失败，但占比略低于 10%。
                 if (kind === "route_input") return json(res, { code: 200, data: {
                     since_ms: overviewStart, until_ms: overviewStart + 600000, step_ms: 10000,
                     entries: {
@@ -579,21 +583,28 @@ async function main() {
         assert.equal(await echoTrack.evaluate(el => getComputedStyle(el).getPropertyValue("--g-probe-count").trim()), "30");
         await page.getByRole("button", { name: "探测图例", exact: true }).click();
         await modal().getByText("最近 5 分钟 · 北京时间 · 每格 10 秒", { exact: true }).waitFor();
+        await modal().getByText(/慢至少 2 次且占比 ≥ 20%.*失败至少 2 次且占比 ≥ 10%/).waitFor();
         await closeProbe();
         const frameBox = await frameTrack.boundingBox(), routeBox = await routeTrack.boundingBox();
         assert.ok(frameBox.x === routeBox.x && frameBox.y < routeBox.y, "两个探测图应在同一列上下对齐");
-        assert.match(await frameTrack.evaluate(el => getComputedStyle(el).backgroundImage), /rgb\(196, 72, 85\)/);
-        assert.match(await routeTrack.evaluate(el => getComputedStyle(el).backgroundImage), /rgb\(187, 121, 28\)/);
+        assert.match(await frameTrack.evaluate(el => getComputedStyle(el).backgroundImage), /rgb\(232, 160, 169\)/);
+        assert.match(await routeTrack.evaluate(el => getComputedStyle(el).backgroundImage), /rgb\(233, 194, 140\)/);
+        const echoFill = await echoTrack.evaluate(el => el.style.getPropertyValue("--g-probe-fill"));
+        for (const [index, status] of [[5, "slow-light"], [8, "failed-light"], [13, "failed"], [17, "failed-light"], [21, "slow"]]) {
+            const color = `var(--g-probe-${status})`;
+            const start = index / 30 * 100, end = (index + 1) / 30 * 100;
+            assert.ok(echoFill.includes(`${color} ${start}%, ${color} ${end}%`), `Echo 第 ${index + 1} 格应为 ${status}`);
+        }
         await frameTrack.focus();
         await overview.getByText(/11:38:50 – 11:39:00/).waitFor();
         assert.ok(Math.abs((await frameTrack.locator(".g-probe-marker").boundingBox()).width * 30 - frameBox.width) < 1);
         await frameTrack.press("ArrowLeft");
         await overview.getByText(/11:38:40 – 11:38:50/).waitFor();
         await frameTrack.press("ArrowRight");
-        await overview.locator(".g-probe-tooltip").getByText("慢 2 次", { exact: true }).waitFor();
-        await overview.locator(".g-probe-tooltip").getByText("失败 1 次", { exact: true }).waitFor();
-        await overview.locator(".g-probe-tooltip").getByText("正常 3 次", { exact: true }).waitFor();
-        await overview.locator(".g-probe-tooltip").getByText("慢 1 次", { exact: true }).waitFor();
+        await overview.locator(".g-probe-tooltip").getByText("慢 2 次（10%）", { exact: true }).waitFor();
+        await overview.locator(".g-probe-tooltip").getByText("失败 1 次（25%）", { exact: true }).waitFor();
+        await overview.locator(".g-probe-tooltip").getByText("正常 3 次（75%）", { exact: true }).waitFor();
+        await overview.locator(".g-probe-tooltip").getByText("慢 1 次（100%）", { exact: true }).waitFor();
         await frameTrack.press("Escape");
         failOverview = true;
         const tunnelRefresh = page.locator(".g-toolbar").getByRole("button", { name: "刷新列表", exact: true });

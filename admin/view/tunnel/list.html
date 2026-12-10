@@ -91,7 +91,7 @@
             @change="invokeImport"
         />
         <g-list-toolbar v-model="searchText" :filter.sync="statusFilter" :counts="listCounts">
-            <g-probe-legend slot="legend" :minutes="5"></g-probe-legend>
+            <g-probe-legend slot="legend" :minutes="5" graded></g-probe-legend>
             <button class="g-tools-button" @click="toolsModal = true" aria-haspopup="dialog">
                 <g-icon name="activity"></g-icon>检测工具
             </button>

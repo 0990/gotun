@@ -9,7 +9,9 @@
     --g-pale: #e7f3ed;
     --g-probe-normal: #3a8d6a;
     --g-probe-slow: #bb791c;
+    --g-probe-slow-light: #e9c28c;
     --g-probe-failed: #c44855;
+    --g-probe-failed-light: #e8a0a9;
     --g-probe-common_failure: #8156a8;
     --g-probe-empty: #dde4e8;
 }
@@ -1048,7 +1050,9 @@ a:focus-visible {
 }
 .g-probe-color-normal { --g-probe-swatch: var(--g-probe-normal); }
 .g-probe-color-slow { --g-probe-swatch: var(--g-probe-slow); }
+.g-probe-color-slow-light { --g-probe-swatch: var(--g-probe-slow-light); }
 .g-probe-color-failed { --g-probe-swatch: var(--g-probe-failed); }
+.g-probe-color-failed-light { --g-probe-swatch: var(--g-probe-failed-light); }
 .g-probe-color-common_failure { --g-probe-swatch: var(--g-probe-common_failure); }
 .g-probe-color-empty { --g-probe-swatch: var(--g-probe-empty); }
 .g-probe-swatch {

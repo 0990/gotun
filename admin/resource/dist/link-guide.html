@@ -27,7 +27,7 @@ table{width:100%;font-size:15px;border-collapse:collapse;text-align:left}th,td{p
 <div><small>P50 / P95 / P99</small><b>70 / 88 / 930 ms</b></div><div><small>超时 / 样本</small><b>4 / 600</b></div>
 <div><small>卡顿 / 累计</small><b>2 次 / 4.6 s</b></div><div><small>最长卡顿</small><b class="bad">3.2 s</b></div></div></div>
 <p>大部分成功回包在 88 ms 内，但尾部接近一秒，还发生过 3.2 秒的停顿。如果 600 个数据报都已发送且有 4 个超时，估计往返丢包率为 0.67%。需要查最长事件前后的分段数据。</p>
-<p><strong>绿色</strong>表示该格样本正常，<strong class="key">橙色</strong>表示有慢响应，<strong class="bad">红色</strong>表示有失败。失败优先显示。空白表示没有记录，不能据此判定线路正常。每条图的高度按各自峰值缩放，比较延迟请看数值。</p></section>
+<p>隧道列表中，<strong>绿色</strong>表示该格样本全部正常，<strong class="key">橙色</strong>表示有慢响应，<strong class="bad">红色</strong>表示有失败，紫色表示共同失败，灰色表示无记录。每格优先显示失败、共同失败、慢、正常。慢至少 2 次且占比达到 20% 时用深橙，失败至少 2 次且占比达到 10% 时用深红。其余的慢或失败用浅色。悬浮或点按可查看各状态的次数和占比。</p></section>
 <section id="metrics"><h2><span>02</span>每个数字代表什么</h2><table>
 <thead><tr><th>Web 指标</th><th>读法</th></tr></thead><tbody>
 <tr><td>Echo 端到端</td><td>通过指定成员的真实业务路径到 Echo 再回来，覆盖中转、加解密和出口代理。目标为出口回环地址时不含出口到公网的网络。</td></tr>

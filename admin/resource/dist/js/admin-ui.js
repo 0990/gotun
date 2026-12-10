@@ -168,12 +168,16 @@
                 </i-modal>`,
         },
         "g-probe-legend": {
-            props: { minutes: { type: Number, default: 10 } },
+            props: { minutes: { type: Number, default: 10 }, graded: Boolean },
             data: function () {
-                return {
-                    visible: false,
-                    statuses: [["normal", "正常"], ["slow", "慢"], ["failed", "失败"], ["common_failure", "共同失败"], ["empty", "无记录"]],
-                };
+                return { visible: false };
+            },
+            computed: {
+                statuses() {
+                    const slow = this.graded ? [["slow-light", "慢 · 浅橙"], ["slow", "慢 · 深橙"]] : [["slow", "慢"]];
+                    const failed = this.graded ? [["failed-light", "失败 · 浅红"], ["failed", "失败 · 深红"]] : [["failed", "失败"]];
+                    return [["normal", "正常"], ...slow, ...failed, ["common_failure", "共同失败"], ["empty", "无记录"]];
+                },
             },
             template: `
                 <div class="g-toolbar-legend">
@@ -186,6 +190,7 @@
                             <ul aria-label="探测状态图例">
                                 <li v-for="[id, label] in statuses" :key="id"><i class="g-probe-swatch" :class="'g-probe-color-' + id"></i>{{ label }}</li>
                             </ul>
+                            <p v-if="graded">每格优先显示失败、共同失败、慢、正常。慢至少 2 次且占比 ≥ 20% 时用深橙，失败至少 2 次且占比 ≥ 10% 时用深红。其余的慢或失败用浅色。</p>
                             <p>点按时间格或使用方向键查看该时段的探测详情。</p>
                             <p>单跳只测到下一站，Echo 测到回声目标。HTTPS 完整链路探测和 DNS 探测还会经过出口访问外部服务。</p>
                             <p><a href="/link-guide.html" target="_blank" rel="noopener">查看指标说明书 ↗</a></p>

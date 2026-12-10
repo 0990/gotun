@@ -54,7 +54,7 @@
                 <span>{{ track.label }}</span>
                 <span v-if="!track.buckets[activeIndex].results.length">无记录</span>
                 <span v-for="result in track.buckets[activeIndex].results" :key="result.id" class="g-probe-reading-result">
-                    <i class="g-probe-swatch" :class="'g-probe-color-' + result.id"></i>{{ result.label }} {{ result.count }} 次
+                    <i class="g-probe-swatch" :class="'g-probe-color-' + result.color"></i>{{ result.label }} {{ result.count }} 次{{ result.percent ? '（' + result.percent + '）' : '' }}
                 </span>
             </div>
             <div v-for="(event, index) in activeSwitches" :key="index" class="g-probe-switch-detail">
@@ -65,13 +65,15 @@
     </div>
 </template>
 <script type="text/javascript">
-// 同一格保留各状态的计数，颜色按影响最重的结果显示。
+// 同一格保留各状态的计数，按影响最重的结果选色，再按占比区分深浅。
 const results = [
     { id: "failed", label: "失败" },
     { id: "common_failure", label: "共同失败" },
     { id: "slow", label: "慢" },
     { id: "normal", label: "正常" },
 ];
+const darkPercent = { failed: 10, slow: 20 };
+const percentFormat = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 2 });
 
 function timeText(ms) {
     return new Date(ms + 8 * 3600000).toISOString().slice(0, 19);
@@ -171,7 +173,17 @@ module.exports = {
                 const buckets = counts.map(cell => {
                     const observed = results.filter(result => cell[result.id] > 0)
                         .map(result => ({ ...result, count: cell[result.id] }));
-                    return { results: observed, color: observed.length ? observed[0].id : "empty" };
+                    const total = observed.reduce((sum, result) => sum + result.count, 0);
+                    for (const result of observed) {
+                        result.color = result.id;
+                        if (this.selection) continue;
+                        result.percent = percentFormat.format(result.count / total);
+                        const threshold = darkPercent[result.id];
+                        if (threshold && (result.count < 2 || result.count * 100 < threshold * total)) {
+                            result.color += "-light";
+                        }
+                    }
+                    return { results: observed, color: observed.length ? observed[0].color : "empty" };
                 });
                 let emptyLabel = "";
                 if (!buckets.some(bucket => bucket.results.length)) {
