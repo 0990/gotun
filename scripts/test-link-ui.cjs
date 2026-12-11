@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const net = require("node:net");
+const http = require("node:http");
 const dgram = require("node:dgram");
 const { spawn } = require("node:child_process");
 const root = fs.mkdtempSync(path.join(os.tmpdir(),"gotun-link-test-"));
@@ -42,12 +43,24 @@ async function main(){
     save("echo.service",{name:"echo",type:"echo",listen:echo});
     save("http.service",{name:"http",type:"http_proxy",listen:proxy});
     for(const proto of ["tcp","udp"]){
-        save(proto+".tun",{uuid:proto,name:proto,input:proto+"@"+local,output:proto+"@"+echo,probe:{enabled:true,echo_only:true,group:"测试线路",interval_ms:200,timeout_ms:600}});
+        const probe={enabled:true,echo_only:true,group:"测试线路",timeout_ms:600};
+        if(proto==="udp")probe.interval_ms=200;
+        save(proto+".tun",{uuid:proto,name:proto,input:proto+"@"+local,output:proto+"@"+echo,probe});
     }
     save("entry.route",{uuid:"entry",name:"entry",mode:"input",listen:"127.0.0.1:0",members:["tcp"]});
     const proc=spawn(path.resolve(process.argv[2]),[],{cwd:root,windowsHide:true,stdio:"ignore"});
+    const upstreamRequests=[];
+    let upstreamAt;
+    const upstream=http.createServer((req,res)=>{
+        upstreamRequests.push(req.url);
+        upstreamAt ||= Date.now();
+        res.setHeader("Content-Type","application/json");
+        res.end(JSON.stringify({at:upstreamAt,rtt:30,failed:false}));
+    });
     let browser;
     try{
+        await new Promise((resolve,reject)=>upstream.once("error",reject).listen(0,"127.0.0.1",resolve));
+        const upstreamAddress="http://127.0.0.1:"+upstream.address().port;
         browser=await chromium.launch({channel:process.env.PLAYWRIGHT_CHANNEL||"chrome",headless:true});
         const page=await browser.newPage({viewport:{width:1360,height:960}});
         const errors=[];
@@ -103,7 +116,7 @@ async function main(){
         await page.getByRole("link",{name:"质量对比",exact:true}).click();
         await page.locator(".lq-card h3").first().waitFor();
         assert.equal(await page.locator(".lq-card h3").count(),2);
-        await page.waitForFunction(()=>document.querySelectorAll(".lq-lane rect").length>=2);
+        await page.waitForFunction(()=>document.querySelectorAll(".lq-sample").length>=2);
         const data=await (await fetch(base+"/api/link/list")).json();
         for(const r of data.data)assert.ok(r.series.echo.count>r.series.echo.failed,JSON.stringify(r));
         assert.equal(data.data.find(v=>v.network==="UDP").series.echo.sent>0,true);
@@ -114,7 +127,7 @@ async function main(){
             if(process.env.ADMIN_UI_SCREENSHOTS)await page.screenshot({path:path.join(process.env.ADMIN_UI_SCREENSHOTS,"link-"+w+".png"),fullPage:true});
         }
         await page.setViewportSize({width:1360,height:960});
-        await page.getByText("配置",{exact:true}).first().click();
+        await page.locator(".lq-list tbody tr").filter({hasText:"udp"}).getByText("配置",{exact:true}).click();
         await page.getByText("链路质量 · 端到端与单跳探测",{exact:true}).waitFor();
         assert.equal(await page.getByLabel("回声间隔（毫秒）").inputValue(),"200");
         await page.getByLabel("回声间隔（毫秒）").fill("300");
@@ -124,6 +137,7 @@ async function main(){
         assert.ok(members.data.list.some(t=>t.probe.interval_ms===300&&t.probe.echo_only));
         // 将普通 TCP 回声线路改为 HTTP 代理，验证配置持久化及两类真实回包。
         await page.goto(base+"/#/tunnel/edit?name=tcp");
+        assert.equal(await page.getByLabel("回声间隔（毫秒）").inputValue(),"2000");
         await page.getByLabel("目标地址").fill(proxy);
         await page.getByRole("checkbox",{name:/通过 HTTP CONNECT/}).check();
         await page.getByPlaceholder("127.0.0.1:8082").fill(echo);
@@ -149,14 +163,75 @@ async function main(){
         await entryEcho.waitFor();
         assert.equal(await entryEcho.locator(".g-probe-empty-label").count(),0);
         assert.equal(await entryEcho.evaluate(el=>getComputedStyle(el).getPropertyValue("--g-probe-count").trim()),"60");
+
+        const since=Date.now()-600000;
+        const fixture={since,until:since+600000,step:10000,events:[],trends:[
+            {series:"echo",at:since,p95:30,count:2,slow:0,failed:0},
+            {series:"remote",at:since,p95:30,count:2,slow:0,failed:0},
+            {series:"remote",at:since+10000,p95:200,count:2,slow:0,failed:0},
+        ]};
+        const historyRequest=/\/api\/link\/history\?/;
+        await page.route(historyRequest,route=>route.fulfill({json:{code:200,data:fixture}}));
+        await page.goto(base+"/#/link/list?uuid=tcp");
+        const echoLane=page.locator(".lq-lane").filter({hasText:"Echo 端到端"});
+        const remoteLane=page.locator(".lq-lane").filter({hasText:"上游单跳"});
+        await remoteLane.waitFor();
+        const height=async (lane,index)=>Number(await lane.locator("rect").nth(index).getAttribute("height"));
+        assert.equal(await height(echoLane,0),await height(remoteLane,0));
+        assert.ok(Math.abs(await height(remoteLane,1)/await height(remoteLane,0)-200/30)<1e-9);
+        assert.deepEqual(await echoLane.locator(".lq-latency-ticks span").allTextContents(),await remoteLane.locator(".lq-latency-ticks span").allTextContents());
+        await page.unroute(historyRequest);
+
+        await page.getByRole("navigation",{name:"主导航",exact:true}).getByRole("button",{name:"REPLAY",exact:true}).click();
+        await page.getByRole("heading",{name:"REPLAY",exact:true}).waitFor();
+        await page.getByLabel("本机令牌",{exact:true}).fill("loopback-local-test-token-1234");
+        await page.getByRole("button",{name:"添加上游"}).click();
+        await page.getByLabel("上游节点别名").fill("RELAY");
+        await page.getByLabel("上游管理地址").fill(upstreamAddress);
+        await page.getByLabel("上游令牌").fill("loopback-upstream-test-token-1234");
+        await page.getByRole("button",{name:"保存配置",exact:true}).click();
+        await page.getByText("配置已保存并生效",{exact:true}).waitFor();
+        assert.equal(await page.getByLabel("本机令牌",{exact:true}).inputValue(),"");
+        assert.equal(await page.getByLabel("上游令牌").inputValue(),"");
+        const relay=JSON.parse(fs.readFileSync(path.join(root,"tunnel","relay.relay"),"utf8"));
+        assert.ok(relay.local_token && relay.upstreams.RELAY.token && relay.local_token!==relay.upstreams.RELAY.token);
+        const relayResponse=await (await fetch(base+"/api/relay")).json();
+        assert.deepEqual(relayResponse.data,{local_token_set:true,upstreams:[{alias:"RELAY",address:upstreamAddress}]});
+        await page.setViewportSize({width:320,height:820});
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"REPLAY 页面溢出");
+
+        await page.setViewportSize({width:1360,height:960});
+        await page.goto(base+"/#/tunnel/edit?name=tcp");
+        await page.getByLabel("上游节点别名（可选）").fill("RELAY");
+        await page.getByLabel("上游隧道名").fill("远端隧道");
+        await page.getByRole("button",{name:"保存配置",exact:true}).click();
+        await page.waitForURL("**/#/tunnel/list");
+        assert.equal(upstreamRequests.length,0,"配置或隧道列表不应触发上游查询");
+        const upstreamResult=()=>page.waitForResponse(r=>new URL(r.url()).pathname==="/api/link/upstream" && r.request().method()==="POST");
+        await Promise.all([upstreamResult(),page.getByRole("link",{name:"tcp 质量详情",exact:true}).click()]);
+        const upstreamStats=page.locator(".lq-data").filter({hasText:"上游单跳"});
+        await upstreamStats.getByText(/P95 30 ms · 失败 0\/1/).waitFor();
+        assert.deepEqual(upstreamRequests,["/api/link/hop?name="+encodeURIComponent("远端隧道")]);
+        await page.waitForResponse(r=>new URL(r.url()).pathname==="/api/link/list",{timeout:15000});
+        assert.equal(upstreamRequests.length,1,"页面自动刷新不应访问上游");
+        await Promise.all([upstreamResult(),page.getByRole("button",{name:"刷新",exact:true}).click()]);
+        assert.equal(upstreamRequests.length,2,"手动刷新应查询上游");
+        assert.match(await upstreamStats.innerText(),/失败 0\/1/,"重复的样本不应重复统计");
+        await page.getByRole("button",{name:"对比其他隧道"}).click();
+        const tcpSelection=page.locator(".lq-list tbody tr").filter({hasText:"tcp"}).getByRole("checkbox");
+        await tcpSelection.uncheck();
+        await Promise.all([upstreamResult(),tcpSelection.check()]);
+        assert.equal(upstreamRequests.length,3,"质量对比应查询新选择的隧道");
+
         await page.goto(base+"/link-guide.html");
         await page.locator("#policy").waitFor();
         await page.setViewportSize({width:320,height:820});
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"说明书溢出");
         assert.deepEqual(errors,[]);
-        console.log("通过：真实回环 TCP/UDP、入口首选线路 Echo、HTTP CONNECT 回声与首包、单条详情和跨隧道对比、嵌入页面、历史图、320/390/1360 布局、编辑持久化与说明书。");
+        console.log("通过：真实回环 TCP/UDP、质量详情和对比、统一延迟刻度、REPLAY 配置持久化、上游按需查询、移动端布局和说明书。");
     }finally{
         if(browser)await browser.close();
+        if(upstream.listening)await new Promise(resolve=>upstream.close(resolve));
         if(proc.exitCode===null){const done=new Promise(resolve=>proc.once("exit",resolve));proc.kill();await done;}
     }
 }

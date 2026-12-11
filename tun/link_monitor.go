@@ -20,17 +20,19 @@ import (
 var linkMetrics = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "gotun_link_window", Help: "近五分钟链路质量，延迟和时长以毫秒计，比例为 0 至 1。"}, []string{"tunnel", "series", "stat"})
 
 type linkMonitor struct {
-	mgr         *Manager
-	cfg         Config
-	proto       protocol
-	addr        string
-	series      map[string]*linkprobe.Tracker
-	ctx         context.Context
-	cancel      context.CancelFunc
-	life        sync.Mutex
-	wg          sync.WaitGroup
-	remoteMu    sync.Mutex
-	remoteError string
+	mgr           *Manager
+	cfg           Config
+	proto         protocol
+	addr          string
+	series        map[string]*linkprobe.Tracker
+	ctx           context.Context
+	cancel        context.CancelFunc
+	life          sync.Mutex
+	wg            sync.WaitGroup
+	remoteMu      sync.Mutex
+	remoteChecked time.Time
+	remoteSample  int64
+	remoteError   string
 }
 
 func newLinkMonitor(m *Manager, s *Server) *linkMonitor {
@@ -47,7 +49,7 @@ func newLinkMonitor(m *Manager, s *Server) *linkMonitor {
 	l.proto, _, _ = parseProtocol(cfg.Input)
 	l.addr, _ = localListener(cfg.Input)
 	add := func(name string) *linkprobe.Tracker {
-		t := &linkprobe.Tracker{}
+		t := &linkprobe.Tracker{IndependentSamples: name == "remote"}
 		if m.history != nil {
 			t.Save = func(step int, at time.Time, data any) {
 				if err := m.history.RecordLink(cfg.UUID, name, step, at, data); err != nil {
@@ -124,9 +126,6 @@ func (l *linkMonitor) start() {
 	if p.UDPHop {
 		l.wg.Go(func() { linkprobe.Periodic(ctx, l.series["hop"], 2*time.Second, 1500*time.Millisecond, l.hop) })
 	}
-	if p.RemoteNode != "" {
-		l.wg.Go(func() { l.remote(ctx, l.series["remote"]) })
-	}
 	l.wg.Go(func() {
 		tick := time.NewTicker(5 * time.Second)
 		defer tick.Stop()
@@ -136,6 +135,11 @@ func (l *linkMonitor) start() {
 				return
 			case now := <-tick.C:
 				for name, t := range l.series {
+					if name == "remote" {
+						l.remoteMu.Lock()
+						t.FlushBefore(now)
+						l.remoteMu.Unlock()
+					}
 					s := t.Snapshot(now)
 					values := map[string]float64{
 						"samples": float64(s.Count), "p50_ms": float64(s.P50), "p95_ms": float64(s.P95), "p99_ms": float64(s.P99),
@@ -167,6 +171,8 @@ func (l *linkMonitor) close() {
 	}
 	l.cancel()
 	l.wg.Wait()
+	l.remoteMu.Lock()
+	defer l.remoteMu.Unlock()
 	for _, t := range l.series {
 		t.Close()
 	}

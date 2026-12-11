@@ -82,10 +82,10 @@
                     </template>
                     <label class="g-field" v-if="form.out_proto === 'udp'"><span>向下一跳发送 UDP 单跳探测</span><i-switch v-model="form.probe.udp_hop"></i-switch></label>
                     <label class="g-field" v-if="form.in_proto === 'udp'"><span>响应上游 UDP 单跳探测</span><i-switch v-model="form.probe.hop_reply"></i-switch></label>
-                    <label class="g-field"><span>下游节点别名（可选）</span><i-input v-model="form.probe.remote_node" placeholder="如 RELAY"></i-input></label>
-                    <label class="g-field"><span>下游隧道名</span><i-input v-model="form.probe.remote_tunnel" placeholder="与别名同时填写"></i-input></label>
+                    <label class="g-field"><span>上游节点别名（可选）</span><i-input v-model="form.probe.remote_node" placeholder="如 RELAY"></i-input></label>
+                    <label class="g-field"><span>上游隧道名</span><i-input v-model="form.probe.remote_tunnel" placeholder="与别名同时填写"></i-input></label>
                 </div>
-                <div class="g-form-note">UDP 单跳要求两端使用 GCM，请先启用下一跳应答。下游汇总需在服务器配置节点地址和令牌。</div>
+                <div class="g-form-note">UDP 单跳要求两端使用 GCM，请先启用下一跳应答。上游节点地址和令牌在 <router-link :to="{name:'relay_config'}">REPLAY</router-link> 中配置。</div>
             </details>
             <div class="g-form-footer">
                 <button type="button" class="g-btn" @click="goBack">取消</button
@@ -103,7 +103,7 @@ function toForm(source) {
     const input = helper.splitEndpoint(source.input, "tcp");
     const output = helper.splitEndpoint(source.output, "tcp");
     return {
-        probe: Object.assign({ enabled:false, group:"", target:"", socks_member:"", http_connect:false, echo_only:false, interval_ms:500, timeout_ms:3000, payload_size:64, tcp_reconnect_sec:60, udp_hop:false, hop_reply:false, dns:"", dns_name:"", remote_node:"", remote_tunnel:"" }, source.probe || {}),
+        probe: Object.assign({ enabled:false, group:"", target:"", socks_member:"", http_connect:false, echo_only:false, interval_ms:2000, timeout_ms:3000, payload_size:64, tcp_reconnect_sec:60, udp_hop:false, hop_reply:false, dns:"", dns_name:"", remote_node:"", remote_tunnel:"" }, source.probe || {}),
         uuid: String(source.uuid || ""),
         name: String(source.name || ""),
         disabled: !!source.disabled,

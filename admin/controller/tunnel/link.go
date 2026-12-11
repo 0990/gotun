@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/0990/gotun/admin/response"
@@ -34,10 +33,17 @@ func LinkDecisions(m *tun.Manager) http.HandlerFunc {
 	})
 }
 
+func RefreshUpstreamHop(m *tun.Manager) http.HandlerFunc {
+	return response.JSON(func(r *http.Request) (response.Ret, error) {
+		h, err := m.RefreshUpstreamHop(r.Context(), r.URL.Query().Get("uuid"))
+		return response.Ret{Code: http.StatusOK, Data: h}, err
+	})
+}
+
 // 仅供节点间查询单跳最新值，无管理权限。令牌未配置时不开放。
 func LinkHop(m *tun.Manager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token := os.Getenv("GOTUN_HOP_TOKEN")
+		token := m.LocalRelayToken()
 		if len(token) < 24 || subtle.ConstantTimeCompare([]byte("Bearer "+token), []byte(r.Header.Get("Authorization"))) != 1 {
 			http.NotFound(w, r)
 			return

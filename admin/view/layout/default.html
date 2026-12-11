@@ -199,6 +199,7 @@ module.exports = {
                 { icon: "tunnel", title: "隧道管理", mobile: "隧道", name: "tunnel_list" },
                 { icon: "input", title: "智能路由 · 入口", mobile: "路由入口", name: "route_input_list" },
                 { icon: "service", title: "内置服务", mobile: "服务", name: "service_list" },
+                { icon: "relay", title: "REPLAY", mobile: "REPLAY", name: "relay_config" },
             ],
             // config global routes
             routes: [
@@ -240,6 +241,11 @@ module.exports = {
                     name: "service_list",
                     path: "/service/list",
                     url: "/render?path=/service/list",
+                },
+                {
+                    name: "relay_config",
+                    path: "/relay/config",
+                    url: "/render?path=/relay/config",
                 },
                 // ----Routes-Add-----
                 // Do not modify the notes '----Routes-Add-----'

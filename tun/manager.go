@@ -18,6 +18,8 @@ type Manager struct {
 	lock      sync.RWMutex
 	tunDir    string
 	history   *probehistory.Store
+	relayMu   sync.RWMutex
+	relay     *relayConfig
 }
 
 func NewManager(tunDir string) *Manager {
@@ -37,6 +39,9 @@ func (m *Manager) DelayLinkProbes() func() {
 }
 
 func (m *Manager) Run() error {
+	if err := m.loadRelay(); err != nil {
+		return err
+	}
 	cfgs, err := loadAllServiceFile(m.tunDir)
 	if err != nil {
 		return err

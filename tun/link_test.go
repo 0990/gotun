@@ -109,7 +109,7 @@ func TestLinkTwoHopEchoAndDNS(t *testing.T) {
 		}
 	}
 	if h, ok := m.LocalHop("relay-udp"); !ok || h.Failed {
-		t.Fatalf("下游 UDP 单跳异常 %+v", h)
+		t.Fatalf("上游 UDP 单跳异常 %+v", h)
 	}
 	if err := m.SetServiceDisabled("datagram", true); err != nil {
 		t.Fatal(err)
@@ -146,12 +146,12 @@ func TestLinkHopSecurityAndRemote(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("GOTUN_HOP_TEST", srv.URL)
-	l := &linkMonitor{cfg: Config{Probe: LinkConfig{RemoteNode: "TEST", RemoteTunnel: "中转"}}}
+	l := &linkMonitor{mgr: NewManager(t.TempDir()), cfg: Config{Probe: LinkConfig{RemoteNode: "TEST", RemoteTunnel: "中转"}}}
 	if h, err := l.fetchHop(t.Context()); err != nil || h.RTT != 39 {
 		t.Fatal(h, err)
 	}
 	t.Setenv("GOTUN_HOP_TEST", "http://example.org")
-	if _, err := remoteURL("TEST", "x"); err == nil {
+	if _, err := l.fetchHop(t.Context()); err == nil {
 		t.Fatal("非回环明文地址不应允许")
 	}
 }
@@ -217,6 +217,15 @@ func TestLinkHTTPConnectFailure(t *testing.T) {
 				t.Fatalf("代理未建立隧道时必须拒绝探测: %v %v", c, err)
 			}
 		})
+	}
+}
+
+func TestLinkEchoInterval(t *testing.T) {
+	if interval := (LinkConfig{}).options().Interval; interval != 2*time.Second {
+		t.Fatalf("默认回声间隔为 %v，期望 2 秒", interval)
+	}
+	if interval := (LinkConfig{IntervalMS: 500}).options().Interval; interval != 500*time.Millisecond {
+		t.Fatalf("已配置的回声间隔为 %v，期望 500 毫秒", interval)
 	}
 }
 

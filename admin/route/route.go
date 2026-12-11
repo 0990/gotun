@@ -12,6 +12,7 @@ import (
 	"net/http"
 	// ----Import----
 
+	"github.com/0990/gotun/admin/controller/relay"
 	routectl "github.com/0990/gotun/admin/controller/route"
 	svcctl "github.com/0990/gotun/admin/controller/service"
 	"github.com/0990/gotun/admin/controller/tunnel"
@@ -65,7 +66,10 @@ func Register(assets embed.FS, listen string, mgr *tun.Manager, svcMgr *service.
 	protected("GET /api/link/list", tunnel.Links(mgr))
 	protected("GET /api/link/history", tunnel.LinkHistory(mgr))
 	protected("GET /api/link/decisions", tunnel.LinkDecisions(mgr))
+	protected("POST /api/link/upstream", tunnel.RefreshUpstreamHop(mgr))
 	h.HandleFunc("GET /api/link/hop", tunnel.LinkHop(mgr))
+	protected("GET /api/relay", relay.Get(mgr))
+	protected("PUT /api/relay", relay.Save(mgr))
 	// Route tag tunnel
 	protected("/api/tunnel/list", tunnel.List(mgr, version))
 	protected("/api/tunnel/delete", tunnel.Delete(mgr))

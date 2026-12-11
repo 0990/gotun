@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"time"
 
 	"github.com/0990/gotun/pkg/linkprobe"
@@ -83,16 +82,13 @@ func (l *linkMonitor) hop(ctx context.Context) error {
 	return nil
 }
 
-// 地址和凭据只来自部署环境，管理页面只保存别名，禁止自动跳转或携带凭据访问任意 URL。
-func remoteURL(alias, name string) (string, error) {
-	u, err := url.Parse(os.Getenv("GOTUN_HOP_" + alias))
+// 只允许带证书校验的 HTTPS 或本机回环 HTTP。
+func relayURL(address string) (*url.URL, error) {
+	u, err := url.Parse(address)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) {
-		return "", errors.New("请为下游节点配置 HTTPS 地址或本机回环 HTTP 地址")
+		return nil, errors.New("请填写 HTTPS 管理地址或本机回环 HTTP 地址")
 	}
-	u.Path = "/api/link/hop"
-	u.RawPath = ""
-	u.RawQuery = url.Values{"name": {name}}.Encode()
-	return u.String(), nil
+	return u, nil
 }
 
 type HopSample struct {
@@ -115,70 +111,87 @@ func (m *Manager) LocalHop(name string) (HopSample, bool) {
 	return HopSample{a.At.UnixMilli(), a.RTT.Milliseconds(), a.Error != ""}, ok
 }
 
-func (l *linkMonitor) remote(ctx context.Context, t *linkprobe.Tracker) {
-	tick := time.NewTicker(5 * time.Second)
-	defer tick.Stop()
-	var last int64
-	for ctx.Err() == nil {
-		h, err := l.fetchHop(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		if err == nil && h.At == last {
-			err = errors.New("下游尚无新样本")
-		}
-		l.remoteMu.Lock()
+type UpstreamHopView struct {
+	Stats linkprobe.Stats `json:"stats"`
+	Error string          `json:"error,omitempty"`
+}
+
+func (m *Manager) RefreshUpstreamHop(ctx context.Context, uuid string) (UpstreamHopView, error) {
+	svc, _ := m.GetServiceByUUID(uuid)
+	s, ok := svc.(*Server)
+	if !ok || !memberRunning(s) || s.links == nil || s.links.series["remote"] == nil {
+		return UpstreamHopView{}, errors.New("隧道未运行或未配置上游")
+	}
+	l := s.links
+	t := l.series["remote"]
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(l.ctx, cancel)
+	defer stop()
+	started := time.Now()
+	h, err := l.fetchHop(ctx)
+
+	l.remoteMu.Lock()
+	defer l.remoteMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return UpstreamHopView{}, err
+	}
+	if err := l.ctx.Err(); err != nil {
+		return UpstreamHopView{}, err
+	}
+	now := time.Now()
+	if !started.Before(l.remoteChecked) {
+		l.remoteChecked = started
+		l.remoteError = ""
 		if err != nil {
 			l.remoteError = err.Error()
-		} else {
-			l.remoteError = ""
-		}
-		l.remoteMu.Unlock()
-		if err == nil {
-			last = h.At
-			a := linkprobe.Sample{At: time.Now(), RTT: time.Duration(h.RTT) * time.Millisecond}
+		} else if h.At != l.remoteSample {
+			l.remoteSample = h.At
+			a := linkprobe.Sample{At: now, RTT: time.Duration(h.RTT) * time.Millisecond}
 			if h.Failed {
-				a.Error = "下游单跳探测失败"
+				a.Error = "上游单跳探测失败"
 			}
 			t.Add(a)
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
 	}
+	return UpstreamHopView{Stats: t.Snapshot(now), Error: l.remoteError}, nil
 }
 func (l *linkMonitor) fetchHop(ctx context.Context) (HopSample, error) {
 	var h HopSample
-	target, err := remoteURL(l.cfg.Probe.RemoteNode, l.cfg.Probe.RemoteTunnel)
+	up := l.mgr.relayUpstream(l.cfg.Probe.RemoteNode)
+	if up.Address == "" {
+		return h, errors.New("请在 REPLAY 中配置上游节点")
+	}
+	target, err := relayURL(up.Address)
 	if err != nil {
 		return h, err
 	}
-	token := os.Getenv("GOTUN_HOP_TOKEN")
-	if len(token) < 24 {
-		return h, errors.New("下游查询令牌未配置或过短")
+	if len(up.Token) < 24 {
+		return h, errors.New("上游查询令牌未配置或过短")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	target.Path = "/api/link/hop"
+	target.RawPath = ""
+	target.RawQuery = url.Values{"name": {l.cfg.Probe.RemoteTunnel}}.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return h, err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Authorization", "Bearer "+up.Token)
 	client := http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	r, err := client.Do(req)
 	if err != nil {
-		return h, errors.New("下游节点连接失败")
+		return h, errors.New("上游节点连接失败")
 	}
 	defer r.Body.Close()
 	if r.StatusCode != 200 {
-		return h, fmt.Errorf("下游查询返回 HTTP %d", r.StatusCode)
+		return h, fmt.Errorf("上游查询返回 HTTP %d", r.StatusCode)
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 2048)).Decode(&h); err != nil {
-		return h, errors.New("下游响应无效")
+		return h, errors.New("上游响应无效")
 	}
 	age := time.Since(time.UnixMilli(h.At))
 	if age > 30*time.Second || age < -30*time.Second || h.RTT < 0 || h.RTT > 60000 {
-		return h, errors.New("下游样本已过期或无效")
+		return h, errors.New("上游样本已过期或无效")
 	}
 	return h, nil
 }

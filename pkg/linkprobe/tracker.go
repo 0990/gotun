@@ -71,6 +71,8 @@ type Tracker struct {
 	// 写入函数仅负责投递到有界队列。
 	Save    func(step int, at time.Time, value any)
 	buckets [2][]Sample
+	// 按需查询的样本各自独立，查询间隔不计入卡顿。
+	IndependentSamples bool
 }
 
 func (t *Tracker) Last() (Sample, bool) {
@@ -130,6 +132,9 @@ func (t *Tracker) Add(s Sample) {
 			t.current.Failed++
 		}
 		t.current.End = s.At.UnixMilli()
+		if t.IndependentSamples {
+			t.finishEvent(s.At)
+		}
 	} else {
 		t.finishEvent(s.At)
 	}
@@ -165,8 +170,20 @@ func (t *Tracker) flush(i, step int) {
 	if len(b) == 0 {
 		return
 	}
-	t.Save(step, b[0].At, summarize(b))
+	t.Save(step, b[0].At, t.summarize(b))
 	t.buckets[i] = nil
+}
+
+// FlushBefore 写出已结束的统计桶，适用于没有后续样本触发写入的序列。
+func (t *Tracker) FlushBefore(at time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i, step := range []int{10, 60} {
+		b := t.buckets[i]
+		if len(b) > 0 && b[0].At.Unix()/int64(step) < at.Unix()/int64(step) {
+			t.flush(i, step)
+		}
+	}
 }
 
 func (t *Tracker) Close() {
@@ -185,13 +202,13 @@ func (t *Tracker) WindowStats(since, until time.Time) Stats {
 	defer t.mu.Unlock()
 	samples := recent(t.samples, since)
 	end := sort.Search(len(samples), func(i int) bool { return !samples[i].At.Before(until) })
-	return summarize(samples[:end])
+	return t.summarize(samples[:end])
 }
 
 func (t *Tracker) Snapshot(now time.Time) Stats {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	s := summarize(recent(t.samples, now.Add(-StatsWindow)))
+	s := t.summarize(recent(t.samples, now.Add(-StatsWindow)))
 	s.SlowMS = max(3*t.baseline, t.baseline+200)
 	if !t.pending.IsZero() {
 		s.PendingMS = max(0, now.Sub(t.pending).Milliseconds())
@@ -210,7 +227,7 @@ func (t *Tracker) Events() []Event {
 	return out
 }
 
-func summarize(samples []Sample) Stats {
+func (t *Tracker) summarize(samples []Sample) Stats {
 	var s Stats
 	if len(samples) == 0 {
 		return s
@@ -270,7 +287,7 @@ func summarize(samples []Sample) Stats {
 				s.Stalls++
 			}
 		}
-		if start != 0 && (!a.slow || s.Count == len(samples)) {
+		if start != 0 && (t.IndependentSamples || !a.slow || s.Count == len(samples)) {
 			d := max(0, s.At-start)
 			s.StallMS += d
 			s.MaxStallMS = max(s.MaxStallMS, d)

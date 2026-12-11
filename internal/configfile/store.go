@@ -64,7 +64,7 @@ func (s Store[T]) Replace(dir string, old, cfg T) error {
 	return s.write(dir, &old, cfg)
 }
 
-// 先在同一文件系统暂存，替换时保留旧文件，重命名失败则原路恢复。
+// 先在同一文件系统暂存。改名时保留旧文件，重命名失败则原路恢复。
 func (s Store[T]) write(dir string, old *T, cfg T) error {
 	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
 		return err
@@ -102,7 +102,7 @@ func (s Store[T]) write(dir string, old *T, cfg T) error {
 	}
 
 	target := s.Path(dir, name)
-	if old == nil || !s.Exists(dir, s.Name(*old)) {
+	if old == nil || s.Name(*old) == name || !s.Exists(dir, s.Name(*old)) {
 		return os.Rename(f.Name(), target)
 	}
 	oldName := s.Name(*old)

@@ -7,12 +7,12 @@
             <div class="lq-actions">
                 <button v-if="focused" class="g-btn" @click="focused=false">对比其他隧道</button>
                 <a class="g-btn" href="/link-guide.html" target="_blank" rel="noopener">指标说明书 ↗</a>
-                <button class="g-btn" :disabled="loading" @click="refresh(true)">刷新</button>
+                <button class="g-btn" :disabled="loading" @click="refresh(true, true)">刷新</button>
             </div>
         </div>
         <div class="lq-bar">
             <input v-if="!focused" type="search" v-model.trim="query" class="ivu-input" placeholder="搜索隧道或分组" aria-label="搜索隧道或分组">
-            <label><input type="checkbox" v-model="auto"> 每 10 秒刷新</label>
+            <label><input type="checkbox" v-model="auto"> 每 10 秒刷新本机数据</label>
             <span>{{ updated ? '更新于 ' + clock(updated) : '等待更新' }}</span>
         </div>
         <p role="alert" v-if="error" class="g-route-hint">{{ error }}</p>
@@ -46,9 +46,9 @@
             <article class="g-panel lq-card" v-for="r in picked" :key="r.uuid">
                 <h3>{{ r.name }} <small>{{ r.network }}</small></h3>
                 <div class="lq-path"><span>本机</span> → <span>下一跳 {{ metric(r.series.hop,'p95') }}</span>
-                    <template v-if="r.remote"> → <span>{{ r.remote }} {{ r.remote_error ? '—' : metric(r.series.remote,'p95') }}</span></template>
+                    <template v-if="r.remote"> → <span>{{ r.remote }} {{ upstreamQueries[r.uuid] ? '查询中…' : (r.remote_error ? '—' : metric(r.series.remote,'p95')) }}</span></template>
                 </div>
-                <p v-if="r.remote_error" class="lq-bad">下游数据不可用 · {{ r.remote_error }}</p>
+                <p v-if="r.remote_error" class="lq-bad">上游数据不可用 · {{ r.remote_error }}</p>
                 <div v-for="(s,k) in r.series" :key="k" class="lq-data">
                     <strong>{{ labels[k] }}</strong><span>P95 {{ metric(s,'p95') }} · 失败 {{ s.failed }}/{{ s.count }} · {{ s.at ? clock(s.at) : '待采样' }}</span>
                     <p v-if="s.last_error" class="lq-bad">{{ s.last_error }}</p>
@@ -72,14 +72,21 @@
         </div>
         <section class="g-panel lq-card" v-if="picked.length">
             <div class="lq-key"><span>绿 · 正常</span><span>橙 · 慢</span><span>红 · 失败</span><span>空白 · 无样本</span></div>
-            <p>柱高表示该格内最高 P95，HTTPS 显示最慢请求。每格 {{ step/1000 }} 秒，悬停或轻触查看详情。</p>
+            <p>各行共用毫秒刻度。柱高表示该格内最高 P95，HTTPS 显示最慢请求。每格 {{ step/1000 }} 秒，悬停或轻触查看详情。</p>
             <div v-if="!lanes.length" class="lq-empty">此区间还没有历史数据，首个统计桶结束后显示。</div>
             <div class="lq-lane" v-for="lane in lanes" :key="lane.title">
                 <div><strong>{{ lane.title }}</strong><small>峰值 {{ lane.peak }} ms</small></div>
-                <svg viewBox="0 0 720 64" preserveAspectRatio="none" role="img" :aria-label="lane.title">
-                    <rect v-for="(p,i) in lane.points" :key="i" :x="p.x" :width="p.w" :y="64-p.h" :height="p.h"
-                        :fill="p.failed ? '#c33c3c' : p.slow ? '#c47916' : '#18846b'" @mouseenter="hint=p.tip" @click="hint=p.tip"><title>{{ p.tip }}</title></rect>
-                </svg>
+                <div class="lq-plot">
+                    <div class="lq-latency-ticks" aria-hidden="true"><span v-for="tick in latencyTicks" :key="tick.ms">{{ tick.ms }}</span></div>
+                    <svg viewBox="0 0 720 64" preserveAspectRatio="none" role="img" :aria-label="lane.title + '，毫秒'">
+                        <line v-for="tick in latencyTicks" :key="tick.ms" class="lq-gridline" x1="0" x2="720" :y1="tick.y" :y2="tick.y"/>
+                        <g v-for="(p,i) in lane.points" :key="i" class="lq-sample" @mouseenter="hint=p.tip" @click="hint=p.tip">
+                            <title>{{ p.tip }}</title>
+                            <rect v-if="p.h > 0" :x="p.x" :width="p.w" :y="64-p.h" :height="p.h" :fill="p.color"/>
+                            <line v-else :x1="p.x" :x2="p.x+p.w" y1="63" y2="63" :stroke="p.color" stroke-width="2"/>
+                        </g>
+                    </svg>
+                </div>
             </div>
             <div class="lq-axis" v-if="lanes.length"><span>{{ clock(start) }}</span><span>{{ clock(end) }}</span></div>
             <p class="lq-tip" v-if="hint">{{ hint }}</p>
@@ -115,9 +122,9 @@ module.exports = {
     data() {
         return {
             rows:[], routes:[], routeID:"", decisions:[], histories:{}, selected:[], query:"", updated:0, loading:false, error:"", hint:"",
-            auto:true, timer:null, windowSize:"10m", token:0, decisionToken:0,
+            auto:true, timer:null, windowSize:"10m", token:0, decisionToken:0, upstreamQueries:{},
             focused:!!this.$route.query.uuid,
-            labels:{echo:"Echo 端到端", first:"新连接首包", hop:"本地单跳", remote:"下游单跳", dns:"DNS"},
+            labels:{echo:"Echo 端到端", first:"新连接首包", hop:"本地单跳", remote:"上游单跳", dns:"DNS"},
             status:{normal:"正常",slow:"慢",failed:"失败",common_failure:"共同失败"},
             windows:[["10m","近 10 分钟"],["1h","近 1 小时"],["24h","近 24 小时"],["7d","近 7 天"],["30d","近 30 天"]]
         };
@@ -127,7 +134,7 @@ module.exports = {
         picked(){return this.rows.filter(r=>this.selected.includes(r.uuid));},
         base(){return Object.values(this.histories)[0]||{};},
         step(){return this.base.step||10000;},start(){return this.base.since||0;},end(){return this.base.until||0;},
-        lanes(){
+        trendLanes(){
             const lanes=[];
             for(const r of this.picked){
                 const grouped=new Map();
@@ -138,15 +145,28 @@ module.exports = {
                 for(const [key,items] of grouped){
                     const title=r.name+" · "+(this.labels[key]||key);
                     const peak=Math.max(0,...items.map(p=>p.p95));
-                    const span=Math.max(1,this.end-this.start);
-                    const points=items.map(p=>Object.assign({},p,{
-                        x:720*(p.at-this.start)/span,w:Math.max(1,720*this.step/span-0.6),h:Math.max(5,62*p.p95/Math.max(1,peak)),
-                        tip:title+" · "+this.clock(p.at)+" · "+p.p95+" ms · "+p.count+" 次，慢 "+p.slow+"，失败 "+p.failed
-                    }));
-                    lanes.push({title,points,peak});
+                    lanes.push({title,items,peak});
                 }
             }
             return lanes;
+        },
+        latencyTick(){
+            const target = Math.max(25, ...this.trendLanes.map(lane => lane.peak / 4));
+            const magnitude = 10 ** Math.floor(Math.log10(target));
+            return [1, 2, 2.5, 5, 10].find(factor => factor * magnitude >= target) * magnitude;
+        },
+        latencyTicks(){
+            return [4, 3, 2, 1, 0].map((step, i) => ({ms: step * this.latencyTick, y: i * 16}));
+        },
+        lanes(){
+            const span = Math.max(1, this.end - this.start);
+            const width = Math.max(1, 720 * this.step / span - 0.6);
+            const maximum = 4 * this.latencyTick;
+            return this.trendLanes.map(({title, items, peak}) => ({title, peak, points: items.map(p => ({
+                ...p, x: 720 * (p.at - this.start) / span, w: width, h: 64 * p.p95 / maximum,
+                color: p.failed ? "#c33c3c" : p.slow ? "#c47916" : "#18846b",
+                tip: title + " · " + this.clock(p.at) + " · " + p.p95 + " ms · " + p.count + " 次，慢 " + p.slow + "，失败 " + p.failed
+            }))}));
         },
         events(){
             const list=[];
@@ -154,8 +174,17 @@ module.exports = {
             return list.sort((a,b)=>b.at-a.at);
         }
     },
-    watch:{selected(){this.loadHistory();},windowSize(){this.loadHistory();},routeID(){this.loadDecisions();},
-        focused(value){if(!value)this.refresh(true);}
+    watch:{
+        selected(ids, previous){
+            this.loadHistory();
+            this.loadUpstreams(this.picked.filter(r=>!previous.includes(r.uuid)));
+        },
+        windowSize(){this.loadHistory();},routeID(){this.loadDecisions();},
+        focused(value){if(!value)this.refresh(true);},
+        "$route.query.uuid"(uuid){
+            this.focused=!!uuid;
+            if(uuid)this.selected=[uuid];
+        }
     },
     methods:{
         clock(t){return new Date(t+28800000).toISOString().slice(5,19).replace("T"," ");},
@@ -179,7 +208,7 @@ module.exports = {
             if(data.code!==200)throw new Error(data.msg||"请求失败");
             return data.data;
         },
-        async refresh(force){
+        async refresh(force, queryUpstreams=false){
             if(this.loading)return;
             this.loading=true;this.error="";
             try{
@@ -191,9 +220,32 @@ module.exports = {
                     else await this.loadDecisions();
                 }
                 if(!this.updated)this.selected=this.focused ? [this.$route.query.uuid] : this.rows.filter(r=>r.series.echo).slice(0,2).map(r=>r.uuid);
-                else if(force || this.windowSize==="10m" || this.windowSize==="1h")await this.loadHistory(true);
+                else {
+                    if(queryUpstreams)await this.loadUpstreams(this.picked);
+                    if(force || this.windowSize==="10m" || this.windowSize==="1h")await this.loadHistory(true);
+                }
                 this.updated=Date.now();
             }catch(e){this.error=e.message;}finally{this.loading=false;}
+        },
+        async loadUpstreams(rows){
+            const candidates = rows.filter(r => r.remote && r.status === "running" && !this.upstreamQueries[r.uuid]);
+            await Promise.all(candidates.map(async ({uuid}) => {
+                this.$set(this.upstreamQueries, uuid, true);
+                try {
+                    const {data} = await this.axios.post("/api/link/upstream", null, {params:{uuid}});
+                    if (data.code !== 200) throw new Error(data.msg || "上游查询失败");
+                    const row = this.rows.find(r => r.uuid === uuid);
+                    if (row) {
+                        this.$set(row.series, "remote", data.data.stats);
+                        this.$set(row, "remote_error", data.data.error || "");
+                    }
+                } catch (e) {
+                    const row = this.rows.find(r => r.uuid === uuid);
+                    if (row) this.$set(row, "remote_error", e.message || "上游查询失败");
+                } finally {
+                    this.$delete(this.upstreamQueries, uuid);
+                }
+            }));
         },
         async loadHistory(keep){
             const token=++this.token;
@@ -213,7 +265,7 @@ module.exports = {
             }catch(e){this.decisions=[];this.error=e.message;}
         }
     },
-    created(){this.refresh(true);this.timer=setInterval(()=>{if(this.auto&&!document.hidden)this.refresh(false);},10000);},
+    created(){this.refresh(true);this.timer=setInterval(()=>{if(this.auto&&!document.hidden&&!Object.keys(this.upstreamQueries).length)this.refresh(false);},10000);},
     beforeDestroy(){clearInterval(this.timer);this.token++;this.decisionToken++;}
 };
 </script>
@@ -234,8 +286,11 @@ module.exports = {
 .lq-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:14px}
 .lq-path{padding:10px 12px;background:#f2f7f5;border-radius:8px;overflow-wrap:anywhere;margin-bottom:8px}
 .lq-data{padding:9px 0;border-bottom:1px solid #edf0ee;gap:5px;overflow-wrap:anywhere}
-.lq-lane{margin-top:18px}.lq-lane svg{display:block;width:100%;height:55px;background:repeating-linear-gradient(to right,#f6f9f8,#f6f9f8 calc(10% - 1px),#dde8e4 calc(10% - 1px),#dde8e4 10%);margin:6px 0}
-.lq-lane rect:hover{opacity:.65}.lq-key span:before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px;background:#18846b}
+.lq-lane{margin-top:18px}.lq-lane .lq-plot{display:grid;grid-template-columns:3.6rem minmax(0,1fr);align-items:stretch;gap:6px;margin:8px 0 12px}
+.lq-latency-ticks{display:flex;flex-direction:column;justify-content:space-between;text-align:right;font-size:11px;line-height:1;color:#536963;margin:-5px 0}
+.lq-lane svg{display:block;width:100%;height:70px;background:repeating-linear-gradient(to right,#f6f9f8,#f6f9f8 calc(10% - 1px),#dde8e4 calc(10% - 1px),#dde8e4 10%)}
+.lq-lane .lq-gridline{stroke:#d8e5e0;vector-effect:non-scaling-stroke}.lq-axis{margin-left:calc(3.6rem + 6px)}
+.lq-sample:hover{opacity:.65}.lq-key span:before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px;background:#18846b}
 .lq-key span:nth-child(2):before{background:#c47916}.lq-key span:nth-child(3):before{background:#c33c3c}.lq-key span:nth-child(4):before{background:#e6ece9}
 .lq-empty{padding:25px;text-align:center}.lq-tip{background:#edf6f1;padding:8px}.lq-lane strong{overflow-wrap:anywhere}
 @media(max-width:700px){

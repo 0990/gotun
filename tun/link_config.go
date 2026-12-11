@@ -36,7 +36,12 @@ type LinkConfig struct {
 }
 
 func (p LinkConfig) options() linkprobe.Options {
-	return linkprobe.Options{Interval: time.Duration(cmp.Or(p.IntervalMS, 500)) * time.Millisecond, Timeout: time.Duration(cmp.Or(p.TimeoutMS, 3000)) * time.Millisecond, Size: cmp.Or(p.PayloadSize, 64), Rotate: time.Duration(cmp.Or(p.TCPReconnectSec, 60)) * time.Second}
+	return linkprobe.Options{
+		Interval: cmp.Or(time.Duration(p.IntervalMS)*time.Millisecond, 2*time.Second),
+		Timeout:  time.Duration(cmp.Or(p.TimeoutMS, 3000)) * time.Millisecond,
+		Size:     cmp.Or(p.PayloadSize, 64),
+		Rotate:   time.Duration(cmp.Or(p.TCPReconnectSec, 60)) * time.Second,
+	}
 }
 
 func localListener(input string) (string, error) {
@@ -80,7 +85,7 @@ func (c Config) validateLink() error {
 	}
 	if p.RemoteNode != "" || p.RemoteTunnel != "" {
 		if !nodeAlias.MatchString(p.RemoteNode) || strings.TrimSpace(p.RemoteTunnel) == "" {
-			return errors.New("下游节点使用大写字母、数字或下划线，需同时填写下游隧道名")
+			return errors.New("上游节点使用大写字母、数字或下划线，需同时填写上游隧道名")
 		}
 	}
 	if p.UDPHop && (out != UDP || c.OutCryptMode != "gcm" || c.OutCryptKey == "") {

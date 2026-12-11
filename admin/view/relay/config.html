@@ -1,0 +1,118 @@
+<template>
+    <div class="g-relay-page">
+        <div class="g-page-heading"><h1>REPLAY</h1></div>
+        <p v-if="loading" role="status">正在读取配置…</p>
+        <p v-if="error" class="g-route-hint" role="alert">{{ error }}</p>
+        <button v-if="!ready && !loading" class="g-btn" @click="load">重试</button>
+        <form v-if="ready" class="g-panel g-form-panel" @submit.prevent="save">
+            <fieldset :disabled="saving" class="g-relay-fields">
+                <h2>本机 RELAY 令牌</h2>
+                <p class="g-form-note">供其他 gotun 节点查询本机单跳。令牌至少 24 个字符。</p>
+                <label class="g-field">
+                    <span>本机令牌</span>
+                    <input v-model="localToken" class="ivu-input" type="password" autocomplete="new-password" :disabled="clearLocal"
+                        :placeholder="localTokenSet ? '已配置，留空保留' : '未配置'">
+                </label>
+                <label v-if="localTokenSet" class="g-field g-inline-check g-relay-clear">
+                    <input v-model="clearLocal" type="checkbox"> 清除本机令牌，停止对外提供单跳数据
+                </label>
+
+                <div class="g-relay-heading">
+                    <h2>上游 RELAY</h2>
+                    <button type="button" class="g-btn" @click="addUpstream">添加上游</button>
+                </div>
+                <p class="g-form-note">管理地址使用 HTTPS 或本机回环 HTTP。令牌填对应上游的本机 RELAY 令牌。修改别名或地址时需重新填写令牌。</p>
+                <p v-if="!upstreams.length" class="g-form-note">尚未配置上游节点。</p>
+                <div v-for="(up, index) in upstreams" :key="up.id" class="g-relay-upstream">
+                    <div class="g-form-grid">
+                        <label class="g-field">
+                            <span>上游节点别名</span>
+                            <input v-model.trim="up.alias" class="ivu-input" required maxlength="40" pattern="[A-Z0-9_]+" placeholder="RELAY">
+                        </label>
+                        <label class="g-field">
+                            <span>上游管理地址</span>
+                            <input v-model.trim="up.address" class="ivu-input" type="url" required placeholder="https://relay.example.com">
+                        </label>
+                        <label class="g-field g-form-full">
+                            <span>上游令牌</span>
+                            <input v-model="up.token" class="ivu-input" type="password" autocomplete="new-password"
+                                :required="up.alias !== up.savedAlias || up.address !== up.savedAddress"
+                                :placeholder="up.savedAlias && up.alias === up.savedAlias && up.address === up.savedAddress ? '已配置，留空保留' : '至少 24 个字符'">
+                        </label>
+                    </div>
+                    <button type="button" class="g-btn-link" @click="upstreams.splice(index, 1)">移除{{ up.alias ? ' ' + up.alias : '上游' }}</button>
+                </div>
+            </fieldset>
+            <div class="g-form-footer g-relay-footer">
+                <span v-if="saved" role="status">{{ saved }}</span>
+                <button class="g-btn primary" type="submit" :disabled="saving">{{ saving ? '保存中…' : '保存配置' }}</button>
+            </div>
+        </form>
+    </div>
+</template>
+<script>
+module.exports = {
+    data() {
+        return {ready:false, loading:false, saving:false, error:"", saved:"", localTokenSet:false,
+            localToken:"", clearLocal:false, upstreams:[], nextID:0};
+    },
+    methods: {
+        async load() {
+            this.loading = true;
+            this.error = "";
+            try {
+                const {data} = await this.axios.get("/api/relay");
+                if (data.code !== 200) throw new Error(data.msg || "读取配置失败");
+                this.localTokenSet = data.data.local_token_set;
+                this.upstreams = data.data.upstreams.map(up => ({id:++this.nextID, ...up, token:"", savedAlias:up.alias, savedAddress:up.address}));
+                this.ready = true;
+            } catch (e) {
+                this.error = e.message || "读取配置失败";
+            } finally {
+                this.loading = false;
+            }
+        },
+        addUpstream() {
+            this.upstreams.push({id:++this.nextID, alias:"", address:"", token:"", savedAlias:"", savedAddress:""});
+        },
+        async save() {
+            if (this.saving) return;
+            this.saving = true;
+            this.error = "";
+            this.saved = "";
+            const payload = {upstreams: this.upstreams.map(({alias, address, token}) => ({alias, address, token}))};
+            if (this.clearLocal || this.localToken) payload.local_token = this.clearLocal ? "" : this.localToken;
+            try {
+                const {data} = await this.axios.put("/api/relay", payload);
+                if (data.code !== 200) throw new Error(data.msg || "保存配置失败");
+                if ("local_token" in payload) this.localTokenSet = !!payload.local_token;
+                this.localToken = "";
+                this.clearLocal = false;
+                this.upstreams.forEach(up => {
+                    up.savedAlias = up.alias;
+                    up.savedAddress = up.address;
+                    up.token = "";
+                });
+                this.saved = "配置已保存并生效";
+            } catch (e) {
+                this.error = e.message || "保存配置失败";
+            } finally {
+                this.saving = false;
+            }
+        }
+    },
+    created() { this.load(); }
+};
+</script>
+<style>
+.g-relay-page .g-form-panel { max-width: 780px; }
+.g-relay-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
+.g-relay-page h2 { margin: 0; font-size: 16px; font-weight: 650; }
+.g-relay-clear { flex-direction: row; }
+.g-relay-heading { display: flex; gap: 12px; align-items: center; justify-content: space-between; border-top: 1px solid var(--g-line); padding-top: 18px; }
+.g-relay-upstream { padding: 14px; margin: 0 0 12px; border: 1px solid var(--g-line); border-radius: 8px; }
+.g-relay-upstream .g-field { margin-bottom: 12px; }
+.g-relay-upstream .g-btn-link { overflow-wrap: anywhere; text-align: left; }
+.g-relay-footer { align-items: center; flex-wrap: wrap; }
+.g-relay-footer [role=status] { color: var(--g-green); }
+</style>
