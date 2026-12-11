@@ -1,0 +1,212 @@
+<template>
+    <div class="g-traffic-chart">
+        <template v-if="ready">
+            <div class="g-traffic-readings" title="最新采样">
+                <span class="g-traffic-download"><span aria-hidden="true">↓</span> 下载 <strong>{{ rate(latest.download_bps) }}</strong></span>
+                <span class="g-traffic-upload"><span aria-hidden="true">↑</span> 上传 <strong>{{ rate(latest.upload_bps) }}</strong></span>
+            </div>
+            <div class="g-traffic-grid">
+                <div class="g-traffic-axis" aria-hidden="true">
+                    <span>{{ axisRate(scale) }}</span><span>{{ axisRate(scale / 2) }}</span><span>0</span>
+                </div>
+                <div ref="plot" class="g-traffic-plot" tabindex="0" role="group"
+                    :aria-label="name + ' 近 5 分钟网速，方向键查看采样点'"
+                    @pointermove="pointAt" @pointerleave="leavePlot" @click="selectAtPointer"
+                    @focus="focusPlot" @blur="clearSelection"
+                    @keydown.left.prevent="moveSample(-1)" @keydown.right.prevent="moveSample(1)"
+                    @keydown.esc="clearSelection">
+                    <canvas ref="canvas" aria-hidden="true"></canvas>
+                    <div v-if="active" class="g-traffic-tooltip" :style="tooltipStyle" :aria-live="keyboard ? 'polite' : 'off'">
+                        <time>{{ timeLabel(active.at_ms) }}</time>
+                        <span class="g-traffic-download">↓ 下载 {{ rate(active.download_bps) }}</span>
+                        <span class="g-traffic-upload">↑ 上传 {{ rate(active.upload_bps) }}</span>
+                    </div>
+                </div>
+                <div class="g-traffic-times" aria-hidden="true">
+                    <span>{{ timeLabel(overview.since_ms) }}</span><span>{{ timeLabel(overview.until_ms) }}</span>
+                </div>
+            </div>
+        </template>
+        <div v-else class="g-traffic-empty">{{ notice }}</div>
+    </div>
+</template>
+<script type="text/javascript">
+const rateUnits = ["bps", "Kbps", "Mbps", "Gbps", "Tbps", "Pbps", "Ebps"];
+const rateFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
+const clockFormat = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai", hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit",
+});
+const plotInset = 4;
+const directions = [
+    { field: "download_bps", color: "#097e68", fill: "#0e9f7921" },
+    { field: "upload_bps", color: "#315fbc", fill: "#437be614" },
+];
+
+function unitIndex(value) {
+    return value >= 1 ? Math.min(rateUnits.length - 1, Math.floor(Math.log10(value) / 3)) : 0;
+}
+
+module.exports = {
+    props: { name: String, disabled: Boolean, overview: Object, samples: Array, unavailable: Boolean },
+    data() {
+        return { selectedAt: null, keyboard: false };
+    },
+    computed: {
+        latest() {
+            return this.samples && this.samples[this.samples.length - 1];
+        },
+        ready() {
+            return !this.disabled && !this.unavailable && !!this.latest;
+        },
+        notice() {
+            if (this.disabled) return "隧道已停用";
+            if (this.unavailable) return "网速暂不可用";
+            return this.overview ? "等待网速采样" : "正在读取网速…";
+        },
+        scale() {
+            const peak = Math.max(...this.samples.map(sample => Math.max(sample.upload_bps, sample.download_bps)));
+            if (peak === 0) return 1000;
+            const step = Math.pow(10, Math.floor(Math.log10(peak)));
+            return [1, 2, 2.5, 5, 10].find(value => value * step >= peak) * step;
+        },
+        activeIndex() {
+            return this.ready ? this.samples.findIndex(sample => sample.at_ms === this.selectedAt) : -1;
+        },
+        active() {
+            return this.activeIndex < 0 ? null : this.samples[this.activeIndex];
+        },
+        tooltipStyle() {
+            const left = this.timePosition(this.active.at_ms) * 100;
+            return { left: left + "%", transform: "translateX(" + (-left) + "%)" };
+        },
+    },
+    watch: {
+        ready() {
+            this.clearSelection();
+            this.$nextTick(this.observePlot);
+        },
+        overview() { this.$nextTick(this.drawChart); },
+        selectedAt() { this.$nextTick(this.drawChart); },
+    },
+    mounted() {
+        this.resizeObserver = new ResizeObserver(this.drawChart);
+        this.observePlot();
+    },
+    beforeDestroy() {
+        this.resizeObserver.disconnect();
+    },
+    methods: {
+        rate(value) {
+            const unit = unitIndex(value);
+            return rateFormat.format(value / Math.pow(1000, unit)) + " " + rateUnits[unit];
+        },
+        axisRate(value) {
+            const unit = unitIndex(this.scale);
+            const number = rateFormat.format(value / Math.pow(1000, unit));
+            return unit ? number + " " + rateUnits[unit][0] : number;
+        },
+        timeLabel(at) {
+            return clockFormat.format(at);
+        },
+        timePosition(at) {
+            return (at - this.overview.since_ms) / (this.overview.until_ms - this.overview.since_ms);
+        },
+        observePlot() {
+            this.resizeObserver.disconnect();
+            if (this.$refs.plot) this.resizeObserver.observe(this.$refs.plot);
+        },
+        drawChart() {
+            const canvas = this.$refs.canvas;
+            if (!this.ready || !canvas) return;
+            const { width, height } = canvas.getBoundingClientRect();
+            if (!width || !height) return;
+            const ratio = window.devicePixelRatio || 1;
+            const pixelWidth = Math.round(width * ratio);
+            const pixelHeight = Math.round(height * ratio);
+            if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+            if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+            const ctx = canvas.getContext("2d");
+            ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+            ctx.clearRect(0, 0, width, height);
+            const top = plotInset;
+            const bottom = height - plotInset;
+            const left = plotInset;
+            const right = width - plotInset;
+            const x = at => left + this.timePosition(at) * (right - left);
+            const y = speed => bottom - speed / this.scale * (bottom - top);
+            ctx.beginPath();
+            for (const fraction of [0, .5, 1]) {
+                const gridY = y(this.scale * fraction);
+                const gridX = left + (right - left) * fraction;
+                ctx.moveTo(left, gridY);
+                ctx.lineTo(right, gridY);
+                ctx.moveTo(gridX, top);
+                ctx.lineTo(gridX, bottom);
+            }
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = "#dce8ec";
+            ctx.stroke();
+
+            const firstX = x(this.samples[0].at_ms);
+            const lastX = x(this.latest.at_ms);
+            if (this.active) {
+                const activeX = x(this.active.at_ms);
+                ctx.beginPath();
+                ctx.moveTo(activeX, top);
+                ctx.lineTo(activeX, bottom);
+                ctx.strokeStyle = "#708ba0";
+                ctx.stroke();
+            }
+            for (const { field, color, fill } of directions) {
+                ctx.beginPath();
+                ctx.moveTo(firstX, y(this.samples[0][field]));
+                for (const sample of this.samples.slice(1)) {
+                    ctx.lineTo(x(sample.at_ms), y(sample[field]));
+                }
+                ctx.lineWidth = 1.6;
+                ctx.strokeStyle = color;
+                ctx.stroke();
+                ctx.lineTo(lastX, bottom);
+                ctx.lineTo(firstX, bottom);
+                ctx.closePath();
+                ctx.fillStyle = fill;
+                ctx.fill();
+
+                const marker = this.active || this.latest;
+                ctx.beginPath();
+                ctx.arc(x(marker.at_ms), y(marker[field]), this.active ? 3 : 2, 0, 2 * Math.PI);
+                ctx.fillStyle = color;
+                ctx.fill();
+            }
+        },
+        selectAtPointer(event) {
+            const rect = event.currentTarget.getBoundingClientRect();
+            const pos = (event.clientX - rect.left - plotInset) / (rect.width - 2 * plotInset);
+            const at = this.overview.since_ms + pos * (this.overview.until_ms - this.overview.since_ms);
+            const nearest = this.samples.reduce((best, sample) =>
+                Math.abs(sample.at_ms - at) < Math.abs(best.at_ms - at) ? sample : best);
+            this.keyboard = false;
+            this.selectedAt = nearest.at_ms;
+        },
+        pointAt(event) {
+            if (event.pointerType !== "touch") this.selectAtPointer(event);
+        },
+        leavePlot(event) {
+            if (event.pointerType !== "touch" && !this.keyboard) this.clearSelection();
+        },
+        focusPlot() {
+            this.keyboard = true;
+            this.selectedAt = this.latest.at_ms;
+        },
+        moveSample(step) {
+            this.keyboard = true;
+            const index = this.activeIndex < 0 ? this.samples.length - 1 : this.activeIndex + step;
+            this.selectedAt = this.samples[Math.max(0, Math.min(this.samples.length - 1, index))].at_ms;
+        },
+        clearSelection() {
+            this.keyboard = false;
+            this.selectedAt = null;
+        },
+    },
+};
+</script>

@@ -2,6 +2,7 @@ package tun
 
 import (
 	"errors"
+	"time"
 
 	"github.com/0990/gotun/core"
 	"github.com/0990/gotun/pkg/msg"
@@ -9,6 +10,7 @@ import (
 )
 
 type Frps struct {
+	trafficHistory
 	cfg          Config
 	input        input
 	worker       input
@@ -46,6 +48,7 @@ func NewFrps(cfg Config) (*Frps, error) {
 }
 
 func (s *Frps) Run() error {
+	s.trafficHistory.start(time.Now())
 	if err := s.runStage("input", s.input.Run); err != nil {
 		return err
 	}
@@ -110,7 +113,7 @@ func (s *Frps) Close() error {
 func (s *Frps) handleInputStream(src core.IStream) {
 	defer src.Close()
 
-	s.cryptoHelper.forward(src, s.openWorker)
+	s.cryptoHelper.forward(src, s.openWorker, &s.trafficHistory)
 }
 
 func (s *Frps) openWorker() (core.IStream, error) {

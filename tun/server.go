@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/0990/gotun/core"
 	"github.com/sirupsen/logrus"
@@ -18,6 +19,7 @@ type Server struct {
 
 // 普通隧道与 frpc 共用出口、质量探测与带宽测试的生命周期。
 type outputService struct {
+	trafficHistory
 	cfg          Config
 	output       output
 	cryptoHelper *CryptoHelper
@@ -60,6 +62,7 @@ func (s *Server) Run() error {
 		return err
 	}
 	if err := s.runStage("input", func() error {
+		s.trafficHistory.start(time.Now())
 		s.input.SetOnNewStream(s.handleInputStream)
 		return s.input.Run()
 	}); err != nil {
@@ -108,11 +111,11 @@ func (s *outputService) Cfg() Config {
 
 func (s *outputService) handleInputStream(src core.IStream) {
 	defer src.Close()
-	s.cryptoHelper.forward(src, s.output.GetStream)
+	s.cryptoHelper.forward(src, s.output.GetStream, &s.trafficHistory)
 }
 
 // 控制流在本端终止，只有业务流需要拨号。
-func (c *CryptoHelper) forward(src core.IStream, open func() (core.IStream, error)) {
+func (c *CryptoHelper) forward(src core.IStream, open func() (core.IStream, error), traffic *trafficHistory) {
 	srcStream, role, err := c.WrapSrcWithRole(src)
 	if err != nil {
 		logrus.WithError(err).Error("封装入口流失败")
@@ -144,7 +147,7 @@ func (c *CryptoHelper) forward(src core.IStream, open func() (core.IStream, erro
 		logrus.WithError(err).Error("封装出口流失败")
 		return
 	}
-	c.PipePrepared(dstStream, srcStream)
+	c.PipePrepared(&trafficStream{stream: dstStream, history: traffic}, srcStream)
 }
 
 func (s *outputService) QualitySummary() QualitySummary {

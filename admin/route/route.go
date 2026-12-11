@@ -83,6 +83,7 @@ func Register(assets embed.FS, listen string, mgr *tun.Manager, svcMgr *service.
 	protected("/api/tunnel/probe", tunnel.Probe(mgr))
 	protected("/api/tunnel/probe_history", tunnel.ProbeHistory(mgr))
 	protected("GET /api/tunnel/probe_overview", tunnel.ProbeOverview(mgr))
+	protected("GET /api/tunnel/traffic_overview", tunnel.TrafficOverview(mgr))
 	protected("/api/tunnel/bandwidth", tunnel.Bandwidth(mgr))
 	protected("/api/tunnel/mtr/stream", tunnel.MTRStream(mgr))
 

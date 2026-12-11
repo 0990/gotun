@@ -1,6 +1,7 @@
 package gotun
 
 import (
+	"context"
 	"embed"
 	"fmt"
 	"github.com/0990/gotun/admin/route"
@@ -97,6 +98,9 @@ func Run(fileName string, tunDir string) error {
 	}
 
 	startProbes()
+	trafficCtx, stopTraffic := context.WithCancel(context.Background())
+	defer stopTraffic()
+	go mgr.RunTrafficSampler(trafficCtx)
 	authMgr := route.NewAuthManager(fileName, appCfg.WebUsername, appCfg.WebPassword, appCfg.WebLoginFailLimitInHour)
 
 	// 核心2：启动CRUD服务

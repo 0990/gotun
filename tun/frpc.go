@@ -2,6 +2,7 @@ package tun
 
 import (
 	"errors"
+	"time"
 
 	"github.com/0990/gotun/core"
 	"github.com/0990/gotun/pkg/msg"
@@ -47,6 +48,7 @@ func (s *Frpc) Run() error {
 		return err
 	}
 	s.SetStatus("ctx run...")
+	s.trafficHistory.start(time.Now())
 	s.ctl.Run(s.SetStatus)
 	s.SetStatus("running")
 	s.startProbe()
@@ -66,7 +68,7 @@ func (s *Frpc) handleWorkerStream(src core.IStream) {
 		logrus.WithError(err).Error("准备工作连接失败")
 		return
 	}
-	s.cryptoHelper.forward(src, s.output.GetStream)
+	s.cryptoHelper.forward(src, s.output.GetStream, &s.trafficHistory)
 }
 
 func (s *Frpc) sayHelloAndWait(src core.IStream) error {

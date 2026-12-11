@@ -71,7 +71,7 @@
 }
 </style>
 <template>
-    <div>
+    <div class="g-tunnel-page">
         <g-page-heading
             title="隧道管理"
             unit="隧道"
@@ -95,7 +95,7 @@
             <button class="g-tools-button" @click="toolsModal = true" aria-haspopup="dialog">
                 <g-icon name="activity"></g-icon>检测工具
             </button>
-            <button class="g-tools-button g-toolbar-refresh" @click="refreshProbeList" :disabled="listLoading" aria-label="刷新列表" title="刷新列表">
+            <button class="g-tools-button g-toolbar-refresh" @click="refreshTunnelList" :disabled="listLoading" aria-label="刷新列表" title="刷新列表">
                 <g-icon name="refresh"></g-icon>
             </button>
         </g-list-toolbar>
@@ -113,8 +113,8 @@
                         <col class="g-tunnel-name-col" />
                         <col class="g-tunnel-state-col" />
                         <col class="g-tunnel-probe-col" />
-                        <col class="g-tunnel-input-col" />
-                        <col class="g-tunnel-output-col" />
+                        <col class="g-tunnel-speed-col" />
+                        <col class="g-tunnel-endpoints-col" />
                         <col class="g-tunnel-actions-col" />
                     </colgroup>
                     <thead>
@@ -122,8 +122,8 @@
                             <th>隧道名称</th>
                             <th>运行状态</th>
                             <th class="g-probe-status-cell">探测状态 <span class="g-probe-window">· 近 5 分钟</span></th>
-                            <th>监听入口</th>
-                            <th>转发出口</th>
+                            <th class="g-tunnel-speed-cell">网速 <span class="g-probe-window">· 近 5 分钟</span></th>
+                            <th>监听 / 转发</th>
                             <th>启用</th>
                         </tr>
                     </thead>
@@ -153,13 +153,20 @@
                             <td class="g-probe-status-cell">
                                 <g-probe-overview :tunnel="row" :name="row.name" :overview="probeOverview" :series="probeOverview && probeOverview.tunnels[row.uuid]" :unavailable="probeOverviewError"></g-probe-overview>
                             </td>
-                            <td>
-                                <span class="g-proto">{{ endpointProto(row.input) }}</span
-                                ><span class="g-endpoint">{{ endpointAddr(row.input) }}</span>
+                            <td class="g-tunnel-speed-cell">
+                                <g-traffic-chart :name="row.name" :disabled="row.disabled" :overview="trafficOverview" :samples="trafficSamples(row)" :unavailable="trafficUnavailable"></g-traffic-chart>
                             </td>
                             <td>
-                                <span class="g-proto">{{ endpointProto(row.output) }}</span
-                                ><span class="g-endpoint">{{ endpointAddr(row.output) }}</span>
+                                <dl class="g-tunnel-endpoints">
+                                    <div>
+                                        <dt>入口</dt>
+                                        <dd><span class="g-proto">{{ endpointProto(row.input) }}</span><code>{{ endpointAddr(row.input) }}</code></dd>
+                                    </div>
+                                    <div>
+                                        <dt>出口</dt>
+                                        <dd><span class="g-proto">{{ endpointProto(row.output) }}</span><code>{{ endpointAddr(row.output) }}</code></dd>
+                                    </div>
+                                </dl>
                             </td>
                             <td>
                                 <div class="g-row-actions">
@@ -198,6 +205,10 @@
                         <div class="g-card-probes">
                             <g-probe-overview :tunnel="row" :name="row.name" :overview="probeOverview" :series="probeOverview && probeOverview.tunnels[row.uuid]" :unavailable="probeOverviewError"></g-probe-overview>
                         </div>
+                        <section class="g-card-speed">
+                            <h2>网速 <span class="g-probe-window">· 近 5 分钟</span></h2>
+                            <g-traffic-chart :name="row.name" :disabled="row.disabled" :overview="trafficOverview" :samples="trafficSamples(row)" :unavailable="trafficUnavailable"></g-traffic-chart>
+                        </section>
                         <div class="g-card-bottom">
                             <span class="g-subtext">{{ row.quality_status === 'disabled' ? '' : healthLabel(row.quality_status) }}<template v-if="row.bandwidth_status === 'ok'">{{ row.quality_status === 'disabled' ? '' : ' · ' }}{{ row.bandwidth_mbps }} Mbps</template></span>
                             <div class="g-card-buttons">
@@ -217,7 +228,7 @@
             ></g-list-footer>
         </section>
         <p class="g-page-note">
-            <g-icon name="info"></g-icon>Echo 指标和探测图均显示近 5 分钟，每格 10 秒，共 30 格。点击「刷新列表」更新。
+            <g-icon name="info"></g-icon>Echo 指标和探测图均显示近 5 分钟，每格 10 秒，共 30 格。网速按入口到出口为上传、出口到入口为下载，每 10 秒采样。
         </p>
         <g-probe-history :target="historyTarget" @close="historyTarget = null"></g-probe-history>
         <i-modal v-model="toolsModal" title="检测工具" :width="560" class-name="g-dialog" footer-hide>
@@ -238,7 +249,7 @@
             <div class="g-tool-grid">
                 <button class="g-btn" @click="$refs.importFile.click()">
                     <g-icon name="import"></g-icon>导入 .tun</button
-                ><button class="g-btn" @click="refreshProbeList"><g-icon name="refresh"></g-icon>刷新列表</button>
+                ><button class="g-btn" @click="refreshTunnelList"><g-icon name="refresh"></g-icon>刷新列表</button>
             </div>
         </i-modal>
         <i-modal v-model="viewModal" :width="680" title="隧道详情" class-name="g-dialog" footer-hide
@@ -289,6 +300,7 @@ module.exports = {
     components: {
         "g-probe-history": httpVueLoader("/render?path=/shared/probe_history"),
         "g-probe-overview": httpVueLoader("/render?path=/shared/probe_overview"),
+        "g-traffic-chart": httpVueLoader("/render?path=/shared/traffic_chart"),
     },
     data: function () {
         return {
@@ -320,6 +332,11 @@ module.exports = {
             viewModalData: {},
             clonePending: false,
             listRefreshTimer: null,
+            trafficOverview: null,
+            trafficUnavailable: false,
+            trafficPending: false,
+            trafficRequestId: 0,
+            trafficTimer: null,
         };
     },
     props: ["page"],
@@ -374,6 +391,29 @@ module.exports = {
         },
         tableData() {
             return this.loadList(this.$options.endpoint + "/list", this.normalizeTunnelRow);
+        },
+        refreshTunnelList() {
+            this.loadTraffic();
+            return this.refreshProbeList();
+        },
+        trafficSamples(row) {
+            return this.trafficOverview ? this.trafficOverview.tunnels[row.uuid] : undefined;
+        },
+        async loadTraffic(force = false) {
+            if (this.trafficPending && !force) return;
+            this.trafficPending = true;
+            const requestId = ++this.trafficRequestId;
+            try {
+                const { data } = await this.axios.get("/api/tunnel/traffic_overview", { timeout: 8000 });
+                if (requestId !== this.trafficRequestId) return;
+                if (data.code !== 200) throw new Error(data.msg);
+                this.trafficOverview = data.data;
+                this.trafficUnavailable = false;
+            } catch (_) {
+                if (requestId === this.trafficRequestId) this.trafficUnavailable = true;
+            } finally {
+                if (requestId === this.trafficRequestId) this.trafficPending = false;
+            }
         },
         // 服务异步启动，延迟刷新避免抓到中间态。停止探测时只取消探测触发的刷新。
         refreshListDelayed(timer = "listRefreshTimer") {
@@ -488,6 +528,8 @@ module.exports = {
                     row.disabled = nextDisabled;
                     row.status = nextDisabled ? "disabled" : "init";
                     this.normalizeTunnelRow(row);
+                    if (this.trafficOverview) this.$delete(this.trafficOverview.tunnels, row.uuid);
+                    this.loadTraffic(true);
                     this.$Message.success(row.name + (nextDisabled ? " 已禁用" : " 已启用"));
                     this.refreshListDelayed();
                 })
@@ -960,6 +1002,8 @@ module.exports = {
     },
     created: function () {
         window.addEventListener("resize", this.handleMTRWindowResize);
+        this.loadTraffic();
+        this.trafficTimer = setInterval(() => this.loadTraffic(), 10000);
         // 覆盖从 新建/编辑 页返回的场景：后端异步启动 Service，延迟刷新避免抓到启动中间态
         this.refreshListDelayed();
     },
@@ -970,6 +1014,8 @@ module.exports = {
     },
     beforeDestroy: function () {
         window.removeEventListener("resize", this.handleMTRWindowResize);
+        clearInterval(this.trafficTimer);
+        this.trafficRequestId++;
         if (this.mtrResizeTimer) {
             clearTimeout(this.mtrResizeTimer);
             this.mtrResizeTimer = null;
