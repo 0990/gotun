@@ -138,6 +138,8 @@ async function main(){
         // 将普通 TCP 回声线路改为 HTTP 代理，验证配置持久化及两类真实回包。
         await page.goto(base+"/#/tunnel/edit?name=tcp");
         assert.equal(await page.getByLabel("回声间隔（毫秒）").inputValue(),"2000");
+        await page.getByText("请先在 RELAY 添加上游节点。",{exact:true}).waitFor();
+        assert.deepEqual(await page.getByLabel("上游节点别名（可选）").locator("option").allTextContents(),["不选择上游"]);
         await page.getByLabel("目标地址").fill(proxy);
         await page.getByRole("checkbox",{name:/通过 HTTP CONNECT/}).check();
         await page.getByPlaceholder("127.0.0.1:8082").fill(echo);
@@ -182,27 +184,34 @@ async function main(){
         assert.deepEqual(await echoLane.locator(".lq-latency-ticks span").allTextContents(),await remoteLane.locator(".lq-latency-ticks span").allTextContents());
         await page.unroute(historyRequest);
 
-        await page.getByRole("navigation",{name:"主导航",exact:true}).getByRole("button",{name:"REPLAY",exact:true}).click();
-        await page.getByRole("heading",{name:"REPLAY",exact:true}).waitFor();
+        await page.getByRole("navigation",{name:"主导航",exact:true}).getByRole("button",{name:"RELAY",exact:true}).click();
+        await page.getByRole("heading",{name:"RELAY",exact:true}).waitFor();
         await page.getByLabel("本机令牌",{exact:true}).fill("loopback-local-test-token-1234");
         await page.getByRole("button",{name:"添加上游"}).click();
         await page.getByLabel("上游节点别名").fill("RELAY");
         await page.getByLabel("上游管理地址").fill(upstreamAddress);
         await page.getByLabel("上游令牌").fill("loopback-upstream-test-token-1234");
+        await page.getByRole("button",{name:"添加上游"}).click();
+        await page.getByLabel("上游节点别名").nth(1).fill("BACKUP");
+        await page.getByLabel("上游管理地址").nth(1).fill(upstreamAddress);
+        await page.getByLabel("上游令牌").nth(1).fill("loopback-backup-test-token-1234");
         await page.getByRole("button",{name:"保存配置",exact:true}).click();
         await page.getByText("配置已保存并生效",{exact:true}).waitFor();
         assert.equal(await page.getByLabel("本机令牌",{exact:true}).inputValue(),"");
-        assert.equal(await page.getByLabel("上游令牌").inputValue(),"");
+        assert.deepEqual(await page.getByLabel("上游令牌").evaluateAll(inputs=>inputs.map(input=>input.value)),["",""]);
         const relay=JSON.parse(fs.readFileSync(path.join(root,"tunnel","relay.relay"),"utf8"));
         assert.ok(relay.local_token && relay.upstreams.RELAY.token && relay.local_token!==relay.upstreams.RELAY.token);
         const relayResponse=await (await fetch(base+"/api/relay")).json();
-        assert.deepEqual(relayResponse.data,{local_token_set:true,upstreams:[{alias:"RELAY",address:upstreamAddress}]});
+        const configuredUpstreams=[{alias:"BACKUP",address:upstreamAddress},{alias:"RELAY",address:upstreamAddress}];
+        assert.deepEqual(relayResponse.data,{local_token_set:true,upstreams:configuredUpstreams});
         await page.setViewportSize({width:320,height:820});
-        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"REPLAY 页面溢出");
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"RELAY 页面溢出");
 
         await page.setViewportSize({width:1360,height:960});
         await page.goto(base+"/#/tunnel/edit?name=tcp");
-        await page.getByLabel("上游节点别名（可选）").fill("RELAY");
+        const upstreamPicker=page.getByRole("combobox",{name:"上游节点别名（可选）"});
+        await upstreamPicker.selectOption("RELAY");
+        assert.deepEqual(await upstreamPicker.locator("option").allTextContents(),["不选择上游","BACKUP","RELAY"]);
         await page.getByLabel("上游隧道名").fill("远端隧道");
         await page.getByRole("button",{name:"保存配置",exact:true}).click();
         await page.waitForURL("**/#/tunnel/list");
@@ -223,12 +232,31 @@ async function main(){
         await Promise.all([upstreamResult(),tcpSelection.check()]);
         assert.equal(upstreamRequests.length,3,"质量对比应查询新选择的隧道");
 
+        const removeRelay=await fetch(base+"/api/relay",{method:"PUT",body:JSON.stringify({upstreams:[configuredUpstreams[0]]})});
+        assert.equal((await removeRelay.json()).code,200);
+        await page.goto(base+"/#/tunnel/edit?name=tcp");
+        await page.getByText("已保存的别名 RELAY 不在 RELAY 上游列表中。",{exact:true}).waitFor();
+        assert.equal(await upstreamPicker.inputValue(),"RELAY");
+        assert.deepEqual(await upstreamPicker.locator("option:not([hidden])").allTextContents(),["不选择上游","BACKUP"]);
+        await page.getByRole("button",{name:"保存配置",exact:true}).click();
+        await page.waitForURL("**/#/tunnel/list");
+        const readSavedTCP=()=>JSON.parse(fs.readFileSync(path.join(root,"tunnel","tcp.tun"),"utf8"));
+        assert.equal(readSavedTCP().probe.remote_node,"RELAY");
+        await page.goto(base+"/#/tunnel/edit?name=tcp");
+        await upstreamPicker.selectOption("");
+        await page.getByLabel("上游隧道名").isDisabled().then(disabled=>assert.ok(disabled));
+        assert.equal(await page.getByLabel("上游隧道名").inputValue(),"");
+        await page.getByRole("button",{name:"保存配置",exact:true}).click();
+        await page.waitForURL("**/#/tunnel/list");
+        assert.equal(readSavedTCP().probe.remote_node,undefined);
+        assert.equal(readSavedTCP().probe.remote_tunnel,undefined);
+
         await page.goto(base+"/link-guide.html");
         await page.locator("#policy").waitFor();
         await page.setViewportSize({width:320,height:820});
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"说明书溢出");
         assert.deepEqual(errors,[]);
-        console.log("通过：真实回环 TCP/UDP、质量详情和对比、统一延迟刻度、REPLAY 配置持久化、上游按需查询、移动端布局和说明书。");
+        console.log("通过：真实回环 TCP/UDP、质量详情和对比、统一延迟刻度、RELAY 配置持久化、上游下拉选择与按需查询、移动端布局和说明书。");
     }finally{
         if(browser)await browser.close();
         if(upstream.listening)await new Promise(resolve=>upstream.close(resolve));

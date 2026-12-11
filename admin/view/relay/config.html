@@ -1,13 +1,13 @@
 <template>
     <div class="g-relay-page">
-        <div class="g-page-heading"><h1>REPLAY</h1></div>
+        <div class="g-page-heading"><h1>RELAY</h1></div>
         <p v-if="loading" role="status">正在读取配置…</p>
         <p v-if="error" class="g-route-hint" role="alert">{{ error }}</p>
         <button v-if="!ready && !loading" class="g-btn" @click="load">重试</button>
         <form v-if="ready" class="g-panel g-form-panel" @submit.prevent="save">
             <fieldset :disabled="saving" class="g-relay-fields">
                 <h2>本机 RELAY 令牌</h2>
-                <p class="g-form-note">供其他 gotun 节点查询本机单跳。令牌至少 24 个字符。</p>
+                <p class="g-form-note">供其他 gotun 节点查询本机单跳。在查询方的「添加上游」中填写这个令牌。令牌至少 24 个字符。</p>
                 <label class="g-field">
                     <span>本机令牌</span>
                     <input v-model="localToken" class="ivu-input" type="password" autocomplete="new-password" :disabled="clearLocal"

@@ -82,10 +82,21 @@
                     </template>
                     <label class="g-field" v-if="form.out_proto === 'udp'"><span>向下一跳发送 UDP 单跳探测</span><i-switch v-model="form.probe.udp_hop"></i-switch></label>
                     <label class="g-field" v-if="form.in_proto === 'udp'"><span>响应上游 UDP 单跳探测</span><i-switch v-model="form.probe.hop_reply"></i-switch></label>
-                    <label class="g-field"><span>上游节点别名（可选）</span><i-input v-model="form.probe.remote_node" placeholder="如 RELAY"></i-input></label>
-                    <label class="g-field"><span>上游隧道名</span><i-input v-model="form.probe.remote_tunnel" placeholder="与别名同时填写"></i-input></label>
+                    <div class="g-field">
+                        <label for="probe-remote-node">上游节点别名（可选）</label>
+                        <select id="probe-remote-node" class="ivu-input" v-model="form.probe.remote_node"
+                            :disabled="relayUpstreamsLoading" @change="clearRemoteTunnel">
+                            <option value="">{{ relayUpstreamsLoading ? '正在读取上游节点…' : '不选择上游' }}</option>
+                            <option v-if="unlistedRemoteNode" :value="unlistedRemoteNode" disabled hidden>{{ unlistedRemoteNode }}</option>
+                            <option v-for="up in relayUpstreams" :key="up.alias" :value="up.alias">{{ up.alias }}</option>
+                        </select>
+                        <small v-if="relayUpstreamsError" role="alert">无法读取 RELAY 上游列表。<button type="button" class="g-btn-link" @click="loadRelayUpstreams">重试</button></small>
+                        <small v-else-if="!relayUpstreamsLoading && unlistedRemoteNode">已保存的别名 {{ unlistedRemoteNode }} 不在 RELAY 上游列表中。</small>
+                        <small v-else-if="!relayUpstreamsLoading && !relayUpstreams.length">请先在 RELAY 添加上游节点。</small>
+                    </div>
+                    <label class="g-field"><span>上游隧道名</span><i-input v-model="form.probe.remote_tunnel" :disabled="!form.probe.remote_node" placeholder="上游节点上的隧道名"></i-input></label>
                 </div>
-                <div class="g-form-note">UDP 单跳要求两端使用 GCM，请先启用下一跳应答。上游节点地址和令牌在 <router-link :to="{name:'relay_config'}">REPLAY</router-link> 中配置。</div>
+                <div class="g-form-note">UDP 单跳要求两端使用 GCM，请先启用下一跳应答。上游节点地址和令牌在 <router-link :to="{name:'relay_config'}">RELAY</router-link> 中配置。</div>
             </details>
             <div class="g-form-footer">
                 <button type="button" class="g-btn" @click="goBack">取消</button
@@ -136,12 +147,37 @@ module.exports = {
             ],
             saving: false,
             formError: "",
+            relayUpstreams: [],
+            relayUpstreamsLoading: false,
+            relayUpstreamsError: false,
             form: toForm(this.creating ? {
                 name: "tcp客户端", input: "tcp@0.0.0.0:4000", output: "tcp_mux@127.0.0.1:9999", out_crypt_key: "goodweather",
             } : {}),
         };
     },
+    computed: {
+        unlistedRemoteNode() {
+            const alias = this.form.probe.remote_node;
+            return this.relayUpstreams.some(up => up.alias === alias) ? "" : alias;
+        },
+    },
     methods: {
+        async loadRelayUpstreams() {
+            this.relayUpstreamsLoading = true;
+            this.relayUpstreamsError = false;
+            try {
+                const { data } = await this.axios.get("/api/relay");
+                if (data.code !== 200) throw new Error(data.msg);
+                this.relayUpstreams = data.data.upstreams;
+            } catch {
+                this.relayUpstreamsError = true;
+            } finally {
+                this.relayUpstreamsLoading = false;
+            }
+        },
+        clearRemoteTunnel(event) {
+            if (!event.target.value) this.form.probe.remote_tunnel = "";
+        },
         handleModeChange() {
             this.syncDefaults("in");
             this.syncDefaults("out");
@@ -160,6 +196,7 @@ module.exports = {
             const { in_proto, in_addr, out_proto, out_addr, ...payload } = this.form;
             if (this.creating) delete payload.uuid;
             const p = payload.probe = Object.assign({}, this.form.probe);
+            if (!p.remote_node) p.remote_tunnel = "";
             if (in_proto !== "udp") { p.socks_member = ""; p.hop_reply = false; }
             if (in_proto !== "tcp") p.http_connect = false;
             if (out_proto !== "udp") p.udp_hop = false;
@@ -196,6 +233,7 @@ module.exports = {
         },
     },
     created: function () {
+        this.loadRelayUpstreams();
         if (this.creating) {
             this.handleModeChange();
             return;

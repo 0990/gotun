@@ -160,7 +160,7 @@ func (l *linkMonitor) fetchHop(ctx context.Context) (HopSample, error) {
 	var h HopSample
 	up := l.mgr.relayUpstream(l.cfg.Probe.RemoteNode)
 	if up.Address == "" {
-		return h, errors.New("请在 REPLAY 中配置上游节点")
+		return h, errors.New("请在 RELAY 中配置上游节点")
 	}
 	target, err := relayURL(up.Address)
 	if err != nil {
