@@ -30,7 +30,6 @@ type LinkConfig struct {
 	DNS             string `json:"dns,omitempty"`
 	DNSName         string `json:"dns_name,omitempty"`
 	UDPHop          bool   `json:"udp_hop,omitempty"`
-	HopReply        bool   `json:"hop_reply,omitempty"`
 	RemoteNode      string `json:"remote_node,omitempty"`
 	RemoteTunnel    string `json:"remote_tunnel,omitempty"`
 }
@@ -69,7 +68,7 @@ var nodeAlias = regexp.MustCompile("^[A-Z0-9_]{1,40}$")
 
 func (c Config) validateLink() error {
 	p := c.Probe
-	if !p.Enabled && !p.UDPHop && !p.HopReply && p.RemoteNode == "" && p.RemoteTunnel == "" {
+	if !p.Enabled && !p.UDPHop && p.RemoteNode == "" && p.RemoteTunnel == "" {
 		return nil
 	}
 	if c.Mode != "" && c.Mode != "default" {
@@ -90,9 +89,6 @@ func (c Config) validateLink() error {
 	}
 	if p.UDPHop && (out != UDP || c.OutCryptMode != "gcm" || c.OutCryptKey == "") {
 		return errors.New("UDP 单跳发送要求 UDP 出口配置 GCM 密钥")
-	}
-	if p.HopReply && (in != UDP || c.InDecryptMode != "gcm" || c.InDecryptKey == "") {
-		return errors.New("UDP 单跳应答要求 UDP 入口配置 GCM 密钥")
 	}
 	if !p.Enabled {
 		return nil

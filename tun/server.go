@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/0990/gotun/core"
+	"github.com/0990/gotun/pkg/crypto"
 	"github.com/sirupsen/logrus"
 )
 
@@ -43,6 +44,10 @@ func NewServer(cfg Config) (*Server, error) {
 	c, err := NewCryptoHelperWithConfig(cfg)
 	if err != nil {
 		return nil, err
+	}
+
+	if udp, ok := input.(*inputUDP); ok && c.srcMode == crypto.GCM {
+		udp.hopKey = cfg.InDecryptKey
 	}
 
 	s := &Server{input: input, outputService: newOutputService(cfg, output, c)}

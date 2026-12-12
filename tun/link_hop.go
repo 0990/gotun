@@ -19,7 +19,7 @@ import (
 	"github.com/0990/gotun/pkg/linkprobe"
 )
 
-// 独立的单跳消息只在显式启用的 GCM 入口本地消费。请求与应答等长、方向分离。
+// 配置了 GCM 密钥的 UDP 入口自动应答通过认证的单跳请求。请求与应答等长、方向分离。
 const hopPrefix = "GOTUN-HOP-1"
 const hopBody = len(hopPrefix) + 1 + 8 + 16
 

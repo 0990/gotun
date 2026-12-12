@@ -38,9 +38,6 @@ type linkMonitor struct {
 func newLinkMonitor(m *Manager, s *Server) *linkMonitor {
 	cfg := s.Cfg()
 	p := cfg.Probe
-	if p.HopReply {
-		s.input.(*inputUDP).hopKey = cfg.InDecryptKey
-	}
 	if !p.Enabled && !p.UDPHop && p.RemoteNode == "" && !s.output.FrameHeaderEnabled() {
 		return nil
 	}

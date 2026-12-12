@@ -60,7 +60,7 @@
                     </label>
                 </div>
             </details>
-            <details class="lq-settings" :open="!!(form.probe.enabled || form.probe.udp_hop || form.probe.hop_reply || form.probe.remote_node)">
+            <details class="lq-settings" :open="!!(form.probe.enabled || form.probe.udp_hop || form.probe.remote_node)">
                 <summary>链路质量 · 端到端与单跳探测</summary>
                 <div class="g-form-note">探测使用真实业务入口，会产生少量流量。只向受控 Echo 服务发送。<a href="/link-guide.html#setup" target="_blank" rel="noopener">配置说明</a></div>
                 <div class="g-form-grid">
@@ -80,8 +80,7 @@
                             <label class="g-field"><span>DNS 查询名</span><i-input v-model="form.probe.dns_name" placeholder="example.com"></i-input></label>
                         </template>
                     </template>
-                    <label class="g-field" v-if="form.out_proto === 'udp'"><span>向下一跳发送 UDP 单跳探测</span><i-switch v-model="form.probe.udp_hop"></i-switch></label>
-                    <label class="g-field" v-if="form.in_proto === 'udp'"><span>响应上游 UDP 单跳探测</span><i-switch v-model="form.probe.hop_reply"></i-switch></label>
+                    <label class="g-field g-form-full" v-if="form.out_proto === 'udp'"><span>向下一跳发送 UDP 单跳探测</span><i-switch v-model="form.probe.udp_hop"></i-switch></label>
                     <div class="g-field">
                         <label for="probe-remote-node">上游节点别名（可选）</label>
                         <select id="probe-remote-node" class="ivu-input" v-model="form.probe.remote_node"
@@ -96,7 +95,7 @@
                     </div>
                     <label class="g-field"><span>上游隧道名</span><i-input v-model="form.probe.remote_tunnel" :disabled="!form.probe.remote_node" placeholder="上游节点上的隧道名"></i-input></label>
                 </div>
-                <div class="g-form-note">UDP 单跳要求两端使用 GCM，请先启用下一跳应答。上游节点地址和令牌在 <router-link :to="{name:'relay_config'}">RELAY</router-link> 中配置。</div>
+                <div class="g-form-note">UDP 单跳要求两端使用相同的 GCM 密钥，接收端自动应答。上游节点地址和令牌在 <router-link :to="{name:'relay_config'}">RELAY</router-link> 中配置。</div>
             </details>
             <div class="g-form-footer">
                 <button type="button" class="g-btn" @click="goBack">取消</button
@@ -114,7 +113,7 @@ function toForm(source) {
     const input = helper.splitEndpoint(source.input, "tcp");
     const output = helper.splitEndpoint(source.output, "tcp");
     return {
-        probe: Object.assign({ enabled:false, group:"", target:"", socks_member:"", http_connect:false, echo_only:false, interval_ms:2000, timeout_ms:3000, payload_size:64, tcp_reconnect_sec:60, udp_hop:false, hop_reply:false, dns:"", dns_name:"", remote_node:"", remote_tunnel:"" }, source.probe || {}),
+        probe: Object.assign({ enabled:false, group:"", target:"", socks_member:"", http_connect:false, echo_only:false, interval_ms:2000, timeout_ms:3000, payload_size:64, tcp_reconnect_sec:60, udp_hop:false, dns:"", dns_name:"", remote_node:"", remote_tunnel:"" }, source.probe || {}),
         uuid: String(source.uuid || ""),
         name: String(source.name || ""),
         disabled: !!source.disabled,
@@ -197,13 +196,13 @@ module.exports = {
             if (this.creating) delete payload.uuid;
             const p = payload.probe = Object.assign({}, this.form.probe);
             if (!p.remote_node) p.remote_tunnel = "";
-            if (in_proto !== "udp") { p.socks_member = ""; p.hop_reply = false; }
+            if (in_proto !== "udp") p.socks_member = "";
             if (in_proto !== "tcp") p.http_connect = false;
             if (out_proto !== "udp") p.udp_hop = false;
             if (!p.socks_member) { p.dns = ""; p.dns_name = ""; }
             if (in_proto !== "socks5x" && !p.socks_member && !p.http_connect) p.target = "";
             else p.echo_only = false;
-            if (!p.enabled && !p.group && !p.udp_hop && !p.hop_reply && !p.remote_node && !p.remote_tunnel && !p.target && !p.socks_member && !p.http_connect && !p.echo_only) delete payload.probe;
+            if (!p.enabled && !p.group && !p.udp_hop && !p.remote_node && !p.remote_tunnel && !p.target && !p.socks_member && !p.http_connect && !p.echo_only) delete payload.probe;
             payload.input = helper.buildEndpoint(in_proto, in_addr);
             payload.output = helper.buildEndpoint(out_proto, out_addr);
             return payload;
