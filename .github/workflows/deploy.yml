@@ -3,97 +3,23 @@ on:
   workflow_dispatch:
     inputs:
       online_targets:
-        description: '留空部署全部服务器，或填逗号分隔的 MagicDNS 名称。填 [] 仅构建'
+        description: '留空部署全部服务器，或填逗号分隔的 MagicDNS 名称。填 [] 跳过部署'
         required: false
         default: ''
-      service:
-        description: '部署后重启的 systemd 服务'
+      expected_tag:
+        description: '可选，要求最新正式 Release 与此标签一致，例如 v26.12.12'
         required: false
-        default: 'gotun.service'
-      ref:
-        description: '部署的 git ref。填 tag（如 v0.2.5）会注入该版本；填分支（如 master）则版本为 dev'
-        required: true
-        default: "master"
+        default: ''
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    env:
-      GO_VERSION: "1.26.6"
-      BINARY_NAME: gotun-linux-amd64
-    outputs:
-      artifact_name: ${{ steps.artifact.outputs.name }}
-      binary_name: ${{ env.BINARY_NAME }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.inputs.ref }}
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-
-      - name: Resolve version
-        id: version
-        shell: bash
-        env:
-          INPUT_REF: ${{ inputs.ref }}
-        run: |
-          VERSION=""
-
-          case "${INPUT_REF}" in
-            refs/tags/*)
-              VERSION="${INPUT_REF#refs/tags/}"
-              ;;
-            v*)
-              VERSION="${INPUT_REF}"
-              ;;
-          esac
-
-          if [ -z "${VERSION}" ]; then
-            VERSION="dev"
-          fi
-
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-
-      - name: Resolve artifact name
-        id: artifact
-        shell: bash
-        run: |
-          echo "name=gotun-${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
-
-      - name: Build binary
-        shell: bash
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          GOOS: linux
-          GOARCH: amd64
-          CGO_ENABLED: "0"
-        run: |
-          go mod download
-          go build -ldflags "-X github.com/0990/gotun.Version=${VERSION}" -o "${BINARY_NAME}" ./cmd/main.go
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.artifact.outputs.name }}
-          path: ${{ env.BINARY_NAME }}
-          if-no-files-found: error
-          retention-days: 1
-
   deploy_online:
     runs-on: ubuntu-latest
-    needs: build
     if: ${{ inputs.online_targets != '[]' }}
     timeout-minutes: 30
-    permissions:
-      id-token: write
     concurrency:
       group: gotun-deploy
       cancel-in-progress: false
@@ -140,12 +66,24 @@ jobs:
           done | awk '!seen[$1]++' > "$target_file"
           printf 'file=%s\n' "$target_file" >> "$GITHUB_OUTPUT"
 
-      - name: 下载部署产物
+      - name: 确认最新正式版本
+        id: release
         if: steps.targets.outputs.file != ''
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ needs.build.outputs.artifact_name }}
-          path: deploy-artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_TAG: ${{ inputs.expected_tag }}
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::最新正式版本格式不符合 update.sh 的要求。"
+            exit 1
+          fi
+          if [[ -n "$EXPECTED_TAG" && "$tag" != "$EXPECTED_TAG" ]]; then
+            echo "::error::最新正式版本为 $tag，与指定版本不一致，已停止部署。"
+            exit 1
+          fi
+          echo "部署版本：$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: 加入 Tailscale 网络
         if: steps.targets.outputs.file != ''
@@ -160,117 +98,34 @@ jobs:
         shell: bash
         env:
           TARGET_FILE: ${{ steps.targets.outputs.file }}
-          BINARY_NAME: ${{ needs.build.outputs.binary_name }}
-          SERVICE: ${{ inputs.service || 'gotun.service' }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -euo pipefail
-          [[ "$SERVICE" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*\.service$ ]] ||
-            { echo "请输入有效的 systemd 服务名，例如 gotun.service。" >&2; exit 1; }
-          artifact="deploy-artifact/$BINARY_NAME"
-          checksum=$(sha256sum -- "$artifact")
-          checksum=${checksum%% *}
+          # 仅通过 SSH 发送命令，下载和回滚均由目标机上的脚本完成。
           remote_script=$(cat <<'BASH'
           set -euo pipefail
-          service=$1
-          checksum=$2
-          work_dir=
-          rollback_needed=0
-
-          log_phase() {
-            phase=$1
-            printf '远端：%s。\n' "$phase" >&2
-          }
-
-          cleanup() {
-            local status=$?
-            if (( status != 0 )); then
-              printf '远端失败阶段：%s（退出码 %s）。\n' "$phase" "$status" >&2
-              case "$phase" in
-                重启服务|检查服务状态)
-                  timeout 5s systemctl show --property=ActiveState,SubState,Result,ExecMainCode,ExecMainStatus -- "$service" >&2 || true
-                  ;;
-              esac
-            fi
-            if (( rollback_needed )); then
-              echo "远端：尝试恢复旧二进制。" >&2
-              if cp -p -- gotun.old "$work_dir/gotun.rollback" &&
-                 mv -fT -- "$work_dir/gotun.rollback" gotun &&
-                 timeout 30s systemctl restart -- "$service" &&
-                 systemctl is-active --quiet -- "$service"; then
-                echo "已恢复旧二进制并重启服务。" >&2
-              else
-                echo "自动回滚失败，旧二进制保存在 gotun.old。" >&2
-              fi
-            fi
-            if [[ -n "$work_dir" ]]; then
-              rm -rf -- "$work_dir"
-            fi
-            exit "$status"
-          }
-
-          log_phase 检查安装目录和服务
-          trap cleanup EXIT
-          trap 'exit 129' HUP
-          trap 'exit 130' INT
-          trap 'exit 143' TERM
-
           cd /data/gotun
-          # 与服务器上的一键更新脚本共用安装目录锁。
-          exec 9>.gotun-update.lock
-          flock -n 9 || { echo "另一个更新任务正在运行。" >&2; exit 1; }
-          [[ -f gotun && ! -L gotun ]] || { echo "安装目录中没有 gotun 二进制文件。" >&2; exit 1; }
-          systemctl cat -- "$service" >/dev/null
-          work_dir=$(mktemp -d .gotun-update.XXXXXX)
-
-          log_phase 接收部署二进制
-          cat > "$work_dir/gotun.new"
-          log_phase "校验二进制的 SHA256"
-          printf '%s  %s\n' "$checksum" "$work_dir/gotun.new" | sha256sum --check --status ||
-            { echo "新二进制的 SHA256 校验失败。" >&2; exit 1; }
-
-          log_phase 备份并替换二进制
-          chmod 755 "$work_dir/gotun.new"
-          cp -p -- gotun "$work_dir/gotun.old"
-          mv -fT -- "$work_dir/gotun.old" gotun.old
-          rollback_needed=1
-          mv -fT -- "$work_dir/gotun.new" gotun
-
-          log_phase 重启服务
-          timeout 30s systemctl restart -- "$service"
-          log_phase 检查服务状态
-          main_pid=$(systemctl show --property=MainPID --value -- "$service")
-          [[ "$main_pid" =~ ^[1-9][0-9]*$ ]] || { echo "新版本没有运行中的主进程。" >&2; exit 1; }
-          sleep 5
-          systemctl is-active --quiet -- "$service"
-          [[ $(systemctl show --property=MainPID --value -- "$service") == "$main_pid" ]] ||
-            { echo "新版本启动后发生了异常重启。" >&2; exit 1; }
-          rollback_needed=0
-          echo "远端：部署完成。" >&2
+          [[ -f update.sh && ! -L update.sh ]] || { echo "缺少普通文件 /data/gotun/update.sh" >&2; exit 1; }
+          timeout -k 90s 180s bash ./update.sh
+          actual=$(timeout 10s ./gotun -version)
+          [[ "$actual" == "$1" ]] || { echo "安装版本 $actual 与预期 $1 不一致。" >&2; exit 1; }
           BASH
           )
-          # 将固定脚本作为远程 Bash 的参数，SSH 标准输入用于传输二进制。
-          remote_script=${remote_script//\'/\'\\\'\'}
           failed=0
           while IFS=$'\t' read -r number host; do
             target="部署目标 #$number"
-            printf '[%s] 检查 Tailscale 连通性。\n' "$target"
-            if tailscale ping --tsmp -c 3 "$host" >/dev/null; then
-              printf '[%s] TSMP 探测通过。\n' "$target"
-            elif tailscale ping -c 3 --until-direct=false "$host" >/dev/null; then
-              printf '[%s] 通过 Tailscale ping 确认连通。\n' "$target"
+            echo "[$target] 正在通过 SSH 执行 /data/gotun/update.sh。"
+            # 显式关闭标准输入，避免 SSH 读走后续目标。为远端回滚预留时间。
+            if timeout -k 10s 300s tailscale ssh "root@$host" "bash -c '$remote_script' gotun-deploy '$RELEASE_TAG'" </dev/null; then
+              echo "[$target] 已更新到 $RELEASE_TAG。"
             else
-              printf '::error title=%s::TSMP 和 Tailscale ping 均失败（后者退出码 %s）。\n' "$target" "$?"
-              failed=1
-              continue
-            fi
-
-            printf '[%s] 正在建立 SSH 连接并启动远端部署脚本。\n' "$target"
-            if tailscale ssh "root@$host" "bash -c '$remote_script' gotun-deploy '$SERVICE' '$checksum'" < "$artifact"; then
-              printf '[%s] 更新成功。\n' "$target"
-            else
-              printf '::error title=%s::SSH 部署失败（退出码 %s），见该目标的最后一条阶段日志。\n' "$target" "$?"
+              status=$?
+              if (( status == 124 || status == 137 )); then
+                echo "::error::[$target] 更新超时，请检查远端版本和服务状态。"
+              else
+                echo "::error::[$target] 更新失败（退出码 $status）。"
+              fi
               failed=1
             fi
           done < "$TARGET_FILE"
-
           exit "$failed"
