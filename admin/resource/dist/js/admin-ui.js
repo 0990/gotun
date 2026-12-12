@@ -169,14 +169,21 @@
                 </i-modal>`,
         },
         "g-probe-legend": {
-            props: { minutes: { type: Number, default: 10 }, graded: Boolean },
+            props: { minutes: { type: Number, default: 10 }, latencyBands: Array },
             data: function () {
                 return { visible: false };
             },
             computed: {
+                latencyRanges() {
+                    return (this.latencyBands || []).map((band, i) => {
+                        const previous = i && this.latencyBands[i - 1].max;
+                        const range = !i ? "≤ " + band.max : !Number.isFinite(band.max) ? "> " + previous : (previous + 1) + "–" + band.max;
+                        return { ...band, range };
+                    });
+                },
                 statuses() {
-                    const slow = this.graded ? [["slow-light", "慢 · 浅橙"], ["slow", "慢 · 深橙"]] : [["slow", "慢"]];
-                    const failed = this.graded ? [["failed-light", "失败 · 浅红"], ["failed", "失败 · 深红"]] : [["failed", "失败"]];
+                    const slow = this.latencyBands ? [["slow-light", "慢 · 浅橙"], ["slow", "慢 · 深橙"]] : [["slow", "慢"]];
+                    const failed = this.latencyBands ? [["failed-light", "失败 · 浅红"], ["failed", "失败 · 深红"]] : [["failed", "失败"]];
                     return [["normal", "正常"], ...slow, ...failed, ["common_failure", "共同失败"], ["empty", "无记录"]];
                 },
             },
@@ -188,10 +195,22 @@
                     <i-modal v-model="visible" title="探测图例" :width="420" class-name="g-dialog" footer-hide>
                         <div class="g-probe-key">
                             <strong>最近 {{ minutes }} 分钟 · 北京时间 · 每格 10 秒</strong>
+                            <template v-if="latencyBands">
+                                <p>Echo、单跳和 DNS 按每格成功样本的 P95 着色。</p>
+                                <ul class="g-latency-key" aria-label="延迟分档">
+                                    <li v-for="band in latencyRanges" :key="band.color">
+                                        <i class="g-probe-swatch" :class="'g-probe-color-' + band.color"></i>
+                                        {{ band.label }}
+                                        <b>{{ band.range }} ms</b>
+                                    </li>
+                                </ul>
+                                <p>延迟基准只影响列表配色。详情中的慢响应和卡顿仍按各线路的动态阈值统计。</p>
+                                <p>HTTPS 沿用入口的正常耗时上限。慢至少 2 次且占比 ≥ 20% 时用深橙，其余慢响应用浅橙。</p>
+                            </template>
                             <ul aria-label="探测状态图例">
                                 <li v-for="[id, label] in statuses" :key="id"><i class="g-probe-swatch" :class="'g-probe-color-' + id"></i>{{ label }}</li>
                             </ul>
-                            <p v-if="graded">每格优先显示失败、共同失败、慢、正常。慢至少 2 次且占比 ≥ 20% 时用深橙，失败至少 2 次且占比 ≥ 10% 时用深红。其余的慢或失败用浅色。</p>
+                            <p v-if="latencyBands">所有探测都优先显示失败，其次是共同失败。失败至少 2 次且占比 ≥ 10% 时用深红，其余失败用浅红。灰色表示无记录。</p>
                             <p>点按时间格或使用方向键查看该时段的探测详情。</p>
                             <p>单跳只测到下一站，Echo 测到回声目标。HTTPS 完整链路探测和 DNS 探测还会经过出口访问外部服务。</p>
                             <p><a href="/link-guide.html" target="_blank" rel="noopener">查看指标说明书 ↗</a></p>

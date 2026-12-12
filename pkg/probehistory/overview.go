@@ -2,6 +2,7 @@ package probehistory
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"time"
 
@@ -46,6 +47,18 @@ type TunnelOverview struct {
 	Frame     []TimelineBucket `json:"frame,omitempty"`
 	Route     []TimelineBucket `json:"route,omitempty"`
 	Entrances []string         `json:"entrances,omitempty"`
+	// 按探测类型和时间格记录成功样本的 P95，区分不足 1 ms 和没有成功样本。
+	P95 map[string]map[int]int64 `json:"p95,omitempty"`
+}
+
+func (t *TunnelOverview) setP95(kind string, index int, ms int64) {
+	if t.P95 == nil {
+		t.P95 = make(map[string]map[int]int64)
+	}
+	if t.P95[kind] == nil {
+		t.P95[kind] = make(map[int]int64)
+	}
+	t.P95[kind][index] = ms
 }
 
 // 旧历史会把停用成员记为合成失败，列表图只统计实际执行的探测。
@@ -58,7 +71,8 @@ func (s *Store) RecentOverview(ctx context.Context, until time.Time) (Overview, 
 		OverviewWindow: overviewWindow(until, linkprobe.StatsWindow),
 		Tunnels:        make(map[string]*TunnelOverview),
 	}
-	query := `SELECT tunnel_uuid, kind, (probed_at - ?) / ? AS bucket, status, route_name, count(*) ` + overviewFilter + `
+	query := `SELECT tunnel_uuid, kind, (probed_at - ?) / ? AS bucket, status, route_name, count(*),
+		json_group_array(duration_ms) FILTER (WHERE kind='frame' AND status='normal') ` + overviewFilter + `
 		GROUP BY tunnel_uuid, kind, bucket, status, route_name
 		ORDER BY tunnel_uuid, kind, bucket, status`
 	rows, err := s.db.QueryContext(ctx, query, result.SinceMS, result.StepMS, result.SinceMS, result.UntilMS, SkippedRouteError)
@@ -66,10 +80,12 @@ func (s *Store) RecentOverview(ctx context.Context, until time.Time) (Overview, 
 		return result, err
 	}
 	defer rows.Close()
+	var durations []int64
 	for rows.Next() {
 		var uuid, kind, entrance string
 		var bucket TimelineBucket
-		if err := rows.Scan(&uuid, &kind, &bucket.Index, &bucket.Status, &entrance, &bucket.Count); err != nil {
+		var samples []byte
+		if err := rows.Scan(&uuid, &kind, &bucket.Index, &bucket.Status, &entrance, &bucket.Count, &samples); err != nil {
 			return result, err
 		}
 		entry := result.Tunnels[uuid]
@@ -83,6 +99,13 @@ func (s *Store) RecentOverview(ctx context.Context, until time.Time) (Overview, 
 			if entrance != "" && !slices.Contains(entry.Entrances, entrance) {
 				entry.Entrances = append(entry.Entrances, entrance)
 			}
+		} else if bucket.Status == "normal" {
+			// 帧探测只有成功和失败，分位数与 linkprobe 一样按向上取整的位次计算。
+			if err := json.Unmarshal(samples, &durations); err != nil {
+				return result, err
+			}
+			slices.Sort(durations)
+			entry.setP95(kind, bucket.Index, durations[(len(durations)*95+99)/100-1])
 		}
 		if n := len(*buckets); n > 0 {
 			last := &(*buckets)[n-1]
@@ -103,7 +126,7 @@ func (s *Store) RecentOverview(ctx context.Context, until time.Time) (Overview, 
 func (s *Store) addLinkOverview(ctx context.Context, result Overview) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT owner, series, (at - ?) / ? AS bucket,
 		sum(json_extract(payload,'$.count')), sum(json_extract(payload,'$.failed')),
-		sum(json_extract(payload,'$.slow'))
+		sum(json_extract(payload,'$.slow')), max(json_extract(payload,'$.p95'))
 		FROM link_history WHERE step=10 AND at>=? AND at<? AND series IN ('echo','hop','dns')
 		GROUP BY owner,series,bucket ORDER BY owner,series,bucket`,
 		result.SinceMS, result.StepMS, result.SinceMS, result.UntilMS)
@@ -114,7 +137,8 @@ func (s *Store) addLinkOverview(ctx context.Context, result Overview) error {
 	for rows.Next() {
 		var uuid, series string
 		var index, total, failed, slow int
-		if err := rows.Scan(&uuid, &series, &index, &total, &failed, &slow); err != nil {
+		var p95 *int64
+		if err := rows.Scan(&uuid, &series, &index, &total, &failed, &slow, &p95); err != nil {
 			return err
 		}
 		entry := result.Tunnels[uuid]
@@ -129,8 +153,12 @@ func (s *Store) addLinkOverview(ctx context.Context, result Overview) error {
 				continue
 			}
 			dst = &entry.UDPHop
+			series = "udp_hop"
 		case "dns":
 			dst = &entry.DNS
+		}
+		if total > failed && p95 != nil {
+			entry.setP95(series, index, *p95)
 		}
 		for _, item := range linkBuckets(index, total, failed, slow) {
 			if item.Count > 0 {

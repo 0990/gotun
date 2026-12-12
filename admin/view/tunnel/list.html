@@ -91,7 +91,15 @@
             @change="invokeImport"
         />
         <g-list-toolbar v-model="searchText" :filter.sync="statusFilter" :counts="listCounts">
-            <g-probe-legend slot="legend" :minutes="5" graded></g-probe-legend>
+            <div slot="legend" class="g-latency-control">
+                <label for="g-latency-slider">延迟基准</label>
+                <input id="g-latency-slider" type="range" min="50" max="500" step="10" v-model.number="latencyMS"
+                    :aria-valuetext="latencyMS + ' 毫秒'" title="50–500 ms，仅调整探测图颜色">
+                <output for="g-latency-slider">{{ latencyMS }} ms</output>
+                <button type="button" class="g-tools-button" @click="latencyMS = defaultLatencyMS" :disabled="latencyMS === defaultLatencyMS"
+                    title="恢复默认延迟基准（200 ms）">重置</button>
+            </div>
+            <g-probe-legend slot="legend" :minutes="5" :latency-bands="latencyBands"></g-probe-legend>
             <button class="g-tools-button" @click="toolsModal = true" aria-haspopup="dialog">
                 <g-icon name="activity"></g-icon>检测工具
             </button>
@@ -151,7 +159,7 @@
                                 <div v-if="row.bandwidth_status === 'ok'" class="g-subtext">{{ row.bandwidth_mbps }} Mbps</div>
                             </td>
                             <td class="g-probe-status-cell">
-                                <g-probe-overview :tunnel="row" :name="row.name" :overview="probeOverview" :series="probeOverview && probeOverview.tunnels[row.uuid]" :unavailable="probeOverviewError"></g-probe-overview>
+                                <g-probe-overview :latency-bands="latencyBands" :tunnel="row" :name="row.name" :overview="probeOverview" :series="probeOverview && probeOverview.tunnels[row.uuid]" :unavailable="probeOverviewError"></g-probe-overview>
                             </td>
                             <td class="g-tunnel-speed-cell">
                                 <g-traffic-chart :name="row.name" :disabled="row.disabled" :overview="trafficOverview" :samples="trafficSamples(row)" :unavailable="trafficUnavailable"></g-traffic-chart>
@@ -203,7 +211,7 @@
                             </div>
                         </div>
                         <div class="g-card-probes">
-                            <g-probe-overview :tunnel="row" :name="row.name" :overview="probeOverview" :series="probeOverview && probeOverview.tunnels[row.uuid]" :unavailable="probeOverviewError"></g-probe-overview>
+                            <g-probe-overview :latency-bands="latencyBands" :tunnel="row" :name="row.name" :overview="probeOverview" :series="probeOverview && probeOverview.tunnels[row.uuid]" :unavailable="probeOverviewError"></g-probe-overview>
                         </div>
                         <section class="g-card-speed">
                             <h2>网速 <span class="g-probe-window">· 近 5 分钟</span></h2>
@@ -293,6 +301,19 @@
     </div>
 </template>
 <script type="text/javascript">
+const defaultLatencyMS = 200;
+const latencyKey = "gotun.tunnel.latencyMS";
+
+function readLatencyMS() {
+    try {
+        const ms = Number(localStorage.getItem(latencyKey));
+        if (ms >= 50 && ms <= 500 && ms % 10 === 0) return ms;
+    } catch {
+        // 浏览器禁用本地存储时仍可在当前页面调节。
+    }
+    return defaultLatencyMS;
+}
+
 module.exports = {
     endpoint: "/api/tunnel",
     mixins: [window.GotunUI.list, window.GotunUI.probeOverview],
@@ -305,6 +326,8 @@ module.exports = {
     data: function () {
         return {
             statusFilter: "running",
+            defaultLatencyMS,
+            latencyMS: readLatencyMS(),
             historyTarget: null,
             toolsModal: false,
             targetAddr: "127.0.0.1:1080",
@@ -338,7 +361,26 @@ module.exports = {
         };
     },
     props: ["page"],
+    watch: {
+        latencyMS(ms) {
+            try {
+                localStorage.setItem(latencyKey, String(ms));
+            } catch {
+                // 本地存储不可用时保留当前页面的设置。
+            }
+        },
+    },
     computed: {
+        latencyBands() {
+            const ms = this.latencyMS;
+            return [
+                { color: "excellent", label: "优秀", max: ms / 2 },
+                { color: "good", label: "良好", max: ms },
+                { color: "elevated", label: "偏慢", max: ms * 1.5 },
+                { color: "high", label: "较慢", max: ms * 2 },
+                { color: "severe", label: "严重延迟", max: Infinity },
+            ];
+        },
         probeButtonText: function () {
             return this.probeEnabled ? "探测已开启" : "开启探测";
         },

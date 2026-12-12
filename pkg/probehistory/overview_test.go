@@ -26,14 +26,15 @@ func TestRecentOverviewLinkTracks(t *testing.T) {
 		}
 	}
 	normal := linkprobe.Stats{Count: 3}
-	add("udp", "echo", 10, start, linkprobe.Stats{Count: 10, Failed: 1, Slow: 2})
+	add("udp", "echo", 10, start, linkprobe.Stats{Count: 10, Failed: 1, Slow: 2, P95: 243})
 	add("udp", "echo", 10, start.Add(time.Second), normal)
 	add("udp", "echo", 10, start.Add(-time.Millisecond), normal)
 	add("udp", "echo", 10, end, normal)
 	add("udp", "echo", 60, start, normal)
 	add("udp", "echo", 0, start, normal)
-	add("udp", "hop", 10, end.Add(-time.Second), normal)
+	add("udp", "hop", 10, end.Add(-time.Second), linkprobe.Stats{Count: 3, P95: 75})
 	add("udp", "dns", 10, start.Add(10*time.Second), linkprobe.Stats{Count: 1, Failed: 1})
+	add("udp", "dns", 10, start.Add(20*time.Second), linkprobe.Stats{Count: 1, P95: 146})
 	add("tcp", "echo", 10, start.Add(20*time.Second), normal)
 	add("tcp", "hop", 10, start, normal)
 	add("tcp", "first", 10, start, normal)
@@ -50,11 +51,43 @@ func TestRecentOverviewLinkTracks(t *testing.T) {
 	udp, tcp := o.Tunnels["udp"], o.Tunnels["tcp"]
 	if udp == nil || !reflect.DeepEqual(udp.Echo, []TimelineBucket{{0, "failed", 1}, {0, "slow", 2}, {0, "normal", 10}}) ||
 		!reflect.DeepEqual(udp.UDPHop, []TimelineBucket{{29, "normal", 3}}) ||
-		!reflect.DeepEqual(udp.DNS, []TimelineBucket{{1, "failed", 1}}) || len(udp.Frame)+len(udp.Route) != 0 {
+		!reflect.DeepEqual(udp.DNS, []TimelineBucket{{1, "failed", 1}, {2, "normal", 1}}) || len(udp.Frame)+len(udp.Route) != 0 {
 		t.Fatalf("UDP 探测分组或边界错误 %+v", udp)
 	}
 	if tcp == nil || !reflect.DeepEqual(tcp.Echo, []TimelineBucket{{2, "normal", 3}}) || len(tcp.UDPHop) != 0 || len(tcp.Frame) != 1 {
 		t.Fatalf("TCP 单跳与 Echo 应独立且无重复 %+v", tcp)
+	}
+	if !reflect.DeepEqual(udp.P95, map[string]map[int]int64{"echo": {0: 243}, "udp_hop": {29: 75}, "dns": {2: 146}}) ||
+		!reflect.DeepEqual(tcp.P95, map[string]map[int]int64{"echo": {2: 0}, "frame": {0: 0}}) {
+		t.Fatalf("分时段 P95 应保留零延迟、跳过全失败格并取同格最大值：UDP %+v，TCP %+v", udp.P95, tcp.P95)
+	}
+}
+
+func TestFrameOverviewP95(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "frame.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	end := time.Now().Truncate(10 * time.Second)
+	for i := range 21 {
+		r := Record{TunnelUUID: "tcp", Time: end.Add(-time.Second), Kind: "frame", Status: "normal", DurationMS: int64(21 - i)}
+		if i == 0 {
+			r.Status = "failed"
+		}
+		if err := store.Record(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	o, err := store.RecentOverview(t.Context(), end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := o.Tunnels["tcp"].P95["frame"][29]; got != 19 {
+		t.Fatalf("20 个成功帧样本的 P95 应为 19 ms，实际为 %d ms", got)
 	}
 }
 

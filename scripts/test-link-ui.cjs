@@ -111,6 +111,7 @@ async function main(){
         for(const id of ["tcp","udp"]){
             const series=overview.tunnels[id];
             assert.ok(series.echo.every(b=>b.index>=0 && b.index<30));
+            assert.ok(series.echo.some(b=>b.status!=="failed" && series.p95.echo[b.index]>=0),"成功时段应返回 P95");
             assert.ok(series.echo_stats.since>=overview.since_ms && series.echo_stats.at<overview.until_ms);
         }
         await page.locator(".g-tunnel-table .g-probe-echo .g-probe-empty-label").first().waitFor({state:"hidden"});

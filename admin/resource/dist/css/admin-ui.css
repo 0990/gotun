@@ -8,6 +8,11 @@
     --g-green: #087f5b;
     --g-pale: #e7f3ed;
     --g-probe-normal: #3a8d6a;
+    --g-probe-excellent: #21815c;
+    --g-probe-good: #85c896;
+    --g-probe-elevated: #edc64c;
+    --g-probe-high: #ee9437;
+    --g-probe-severe: #bc570f;
     --g-probe-slow: #bb791c;
     --g-probe-slow-light: #e9c28c;
     --g-probe-failed: #c44855;
@@ -1122,7 +1127,10 @@ a:focus-visible {
     padding: 0;
     list-style: none;
 }
-.g-probe-key p { margin: 0; }
+.g-probe-key p { margin: 5px 0 0; }
+.g-probe-key .g-latency-key { display: grid; gap: 4px; }
+.g-latency-key li { width: 100%; }
+.g-latency-key b { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--g-ink); }
 .g-probe-tooltip-close {
     display: none;
 }
@@ -1142,6 +1150,11 @@ a:focus-visible {
     padding-block: 0;
     text-decoration: underline;
 }
+.g-probe-color-excellent { --g-probe-swatch: var(--g-probe-excellent); }
+.g-probe-color-good { --g-probe-swatch: var(--g-probe-good); }
+.g-probe-color-elevated { --g-probe-swatch: var(--g-probe-elevated); }
+.g-probe-color-high { --g-probe-swatch: var(--g-probe-high); }
+.g-probe-color-severe { --g-probe-swatch: var(--g-probe-severe); }
 .g-probe-color-normal { --g-probe-swatch: var(--g-probe-normal); }
 .g-probe-color-slow { --g-probe-swatch: var(--g-probe-slow); }
 .g-probe-color-slow-light { --g-probe-swatch: var(--g-probe-slow-light); }
@@ -2309,6 +2322,50 @@ a:focus-visible {
     gap: 8px 10px;
     padding: 0;
     margin-bottom: 12px;
+}
+.g-compact-shell .g-tunnel-page .g-toolbar {
+    grid-template-columns: minmax(144px, 310px) max-content minmax(260px, 1fr) auto auto;
+    grid-template-areas: "search filters latency legend actions";
+}
+.g-latency-control {
+    grid-area: latency;
+    display: flex;
+    align-items: center;
+    justify-self: end;
+    width: min(100%, 360px);
+    gap: 8px;
+    font-size: 13px;
+    color: var(--g-muted);
+    white-space: nowrap;
+}
+.g-latency-control input {
+    flex: 1;
+    min-width: 0;
+    height: 30px;
+    cursor: pointer;
+    accent-color: var(--g-green);
+}
+.g-latency-control output {
+    width: 52px;
+    text-align: right;
+    color: var(--g-ink);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+.g-latency-control button:disabled { color: var(--g-secondary); cursor: default; }
+@media (min-width: 901px) and (max-width: 1199px) {
+    .g-compact-shell .g-tunnel-page .g-toolbar {
+        grid-template-columns: minmax(0, 1fr) auto auto;
+        grid-template-areas: "search filters actions" "latency latency legend";
+    }
+    .g-latency-control { justify-self: start; }
+}
+@media (max-width: 900px) {
+    .g-compact-shell .g-tunnel-page .g-toolbar {
+        grid-template-columns: minmax(0, 1fr) auto 38px;
+        grid-template-areas: "search search legend" "filters actions actions" "latency latency latency";
+    }
+    .g-latency-control { justify-self: start; width: min(100%, 460px); }
 }
 .g-compact-shell .g-search { grid-area: search; width: 100%; height: 37px; }
 .g-compact-shell .g-search:focus-within {

@@ -185,6 +185,8 @@ const server = http.createServer(async (req, res) => {
                     },
                 });
             }
+            if (url.pathname === "/api/relay") return json(res, { code: 200, data: { upstreams: [] } });
+            if (action === "traffic_overview") return json(res, { code: 200, data: { tunnels: {} } });
             if (action === "quality")
                 return json(res, { code: 200, data: { summary: tunnels[0].quality_summary, details: {} } });
             if (action === "probe_overview") {
@@ -221,6 +223,10 @@ const server = http.createServer(async (req, res) => {
                 return json(res, { code: 200, data: {
                     since_ms: overviewStart, until_ms: overviewStart + 300000, step_ms: 10000,
                     tunnels: { a: { frame, route, echo,
+                        p95: {
+                            echo: echo.slice(0, count).map((_, i) => ({ 1: 0, 2: 200, 3: 300, 4: 400, 5: 401, 6: 100, 8: 600, 21: 250, 29: 210 }[i] ?? 125)),
+                            frame: Array(count).fill(80),
+                        },
                         echo_stats: {at:overviewStart+299600,count:599,failed:2,stalls:4,p95:418}, entrances: ["socks5-in", "socks5-backup"] }, b: { entrances: ["socks5-in"] } },
                 } });
             }
@@ -296,7 +302,7 @@ const server = http.createServer(async (req, res) => {
             const component = url.searchParams.get("path");
             assert.match(
                 component,
-                /^\/(layout\/default|shared\/(probe_history|probe_overview|route_advice|tunnel_form)|tunnel\/(list|create|edit)|route_input\/list|service\/list)$/,
+                /^\/(layout\/default|shared\/(probe_history|probe_overview|traffic_chart|route_advice|tunnel_form)|tunnel\/(list|create|edit)|route_input\/list|service\/list)$/,
             );
             file = path.join(root, "admin/view", component + ".html");
         } else if (url.pathname === "/login") file = path.join(root, "admin/view/login.html");
@@ -572,7 +578,7 @@ async function main() {
             }));
         assert.equal(echoCenters.length, 5);
         assert.ok(Math.max(...echoCenters) - Math.min(...echoCenters) < 2, "桌面端 Echo 标题、三项指标和质量详情应在同一行");
-        assert.equal(await page.locator(".g-nav-link").count(), 3);
+        assert.equal(await page.locator(".g-nav-link").count(), 4);
         assert.equal(await overview.getByText("Echo 端到端",{exact:true}).count(),1);
         assert.equal(await overview.getByText("HTTPS 探测",{exact:false}).count(),1);
         assert.equal((await echoTrack.boundingBox()).x,(await frameTrack.boundingBox()).x);
@@ -583,24 +589,52 @@ async function main() {
         assert.equal(await echoTrack.evaluate(el => getComputedStyle(el).getPropertyValue("--g-probe-count").trim()), "30");
         await page.getByRole("button", { name: "探测图例", exact: true }).click();
         await modal().getByText("最近 5 分钟 · 北京时间 · 每格 10 秒", { exact: true }).waitFor();
-        await modal().getByText(/慢至少 2 次且占比 ≥ 20%.*失败至少 2 次且占比 ≥ 10%/).waitFor();
+        await modal().getByText(/慢至少 2 次且占比 ≥ 20%/).waitFor();
+        await modal().getByText(/失败至少 2 次且占比 ≥ 10%/).waitFor();
+        await modal().getByText("101–200 ms", { exact: true }).waitFor();
         await closeProbe();
         const frameBox = await frameTrack.boundingBox(), routeBox = await routeTrack.boundingBox();
         assert.ok(frameBox.x === routeBox.x && frameBox.y < routeBox.y, "两个探测图应在同一列上下对齐");
         assert.match(await frameTrack.evaluate(el => getComputedStyle(el).backgroundImage), /rgb\(232, 160, 169\)/);
         assert.match(await routeTrack.evaluate(el => getComputedStyle(el).backgroundImage), /rgb\(233, 194, 140\)/);
         const echoFill = await echoTrack.evaluate(el => el.style.getPropertyValue("--g-probe-fill"));
-        for (const [index, status] of [[5, "slow-light"], [8, "failed-light"], [13, "failed"], [17, "failed-light"], [21, "slow"]]) {
+        for (const [index, status] of [[1, "excellent"], [2, "good"], [3, "elevated"], [4, "high"], [5, "severe"],
+            [6, "excellent"], [8, "failed-light"], [13, "failed"], [17, "failed-light"], [21, "elevated"]]) {
             const color = `var(--g-probe-${status})`;
             const start = index / 30 * 100, end = (index + 1) / 30 * 100;
             assert.ok(echoFill.includes(`${color} ${start}%, ${color} ${end}%`), `Echo 第 ${index + 1} 格应为 ${status}`);
         }
+        const slider = page.getByRole("slider", { name: "延迟基准" });
+        const fill = track => track.evaluate(el => el.style.getPropertyValue("--g-probe-fill"));
+        const httpsFill = await fill(routeTrack);
+        assert.equal(await slider.inputValue(), "200");
+        await slider.press("ArrowRight");
+        assert.equal(await slider.inputValue(), "210");
+        await slider.press("Home");
+        assert.equal(await slider.inputValue(), "50");
+        assert.ok((await fill(frameTrack)).includes("--g-probe-high"));
+        assert.ok((await fill(echoTrack)).includes("--g-probe-severe"));
+        assert.equal(await fill(routeTrack), httpsFill);
+        await slider.press("End");
+        assert.equal(await slider.inputValue(), "500");
+        await page.getByRole("button", { name: "探测图例", exact: true }).click();
+        await modal().getByText("251–500 ms", { exact: true }).waitFor();
+        await closeProbe();
+        assert.ok(!(await fill(echoTrack)).includes("--g-probe-severe"));
+        assert.ok((await fill(echoTrack)).includes("--g-probe-failed-light"));
+        await page.reload();
+        await echoTrack.waitFor();
+        assert.equal(await slider.inputValue(), "500");
+        await page.getByRole("button", { name: "重置", exact: true }).click();
+        assert.equal(await slider.inputValue(), "200");
+        assert.equal(await fill(echoTrack), echoFill);
         await frameTrack.focus();
         await overview.getByText(/11:38:50 – 11:39:00/).waitFor();
         assert.ok(Math.abs((await frameTrack.locator(".g-probe-marker").boundingBox()).width * 30 - frameBox.width) < 1);
         await frameTrack.press("ArrowLeft");
         await overview.getByText(/11:38:40 – 11:38:50/).waitFor();
         await frameTrack.press("ArrowRight");
+        await overview.locator(".g-probe-tooltip").getByText("P95 210 ms · 偏慢", { exact: true }).waitFor();
         await overview.locator(".g-probe-tooltip").getByText("慢 2 次（10%）", { exact: true }).waitFor();
         await overview.locator(".g-probe-tooltip").getByText("失败 1 次（25%）", { exact: true }).waitFor();
         await overview.locator(".g-probe-tooltip").getByText("正常 3 次（75%）", { exact: true }).waitFor();
@@ -633,7 +667,7 @@ async function main() {
         await modal().getByText("56 次探测", { exact: true }).waitFor();
         await screenshot("desktop-history-timeline");
         await page.setViewportSize({ width: 390, height: 844 });
-        assert.ok((await page.locator(".g-card").first().boundingBox()).y < 215, "手机首条隧道应出现在顶部 215px 内");
+        assert.ok((await page.locator(".g-card").first().boundingBox()).y < 250, "增加延迟滑块后手机首条隧道应出现在顶部 250px 内");
         await overflow();
         await screenshot("mobile-history-timeline");
         await page.setViewportSize({ width: 1440, height: 1050 });
@@ -728,12 +762,9 @@ async function main() {
         await modal().locator(".ivu-modal-close").click();
         await page.setViewportSize({ width: 1440, height: 1050 });
         await screenshot("desktop");
-        assert.ok(
-            await page
-                .locator(".g-desktop-table .g-endpoint")
-                .first()
-                .evaluate((el) => parseFloat(getComputedStyle(el).fontSize) >= 14),
-        );
+        const endpoints = page.locator(".g-tunnel-endpoints code");
+        assert.deepEqual(await endpoints.allTextContents(), ["0.0.0.0:1072", "154.36.173.131:4000"]);
+        assert.ok(await endpoints.first().evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 12));
         for (const width of [320, 375, 390, 414, 768, 900, 1024, 1440, 1920]) {
             await page.setViewportSize({ width, height: 844 });
             await overflow();
@@ -763,6 +794,9 @@ async function main() {
         assert.equal(await cardProbes.locator(".g-probe-strip:visible").count(), 3);
         assert.equal(await cardProbes.locator(".g-probe-ticks:visible").count(), 1);
         await screenshot("mobile");
+        await slider.press("Home");
+        assert.ok((await fill(cardProbes.locator(".g-probe-frame"))).includes("--g-probe-high"));
+        await page.getByRole("button", { name: "重置", exact: true }).click();
         await page.getByRole("button", { name: "全部 3", exact: true }).click();
         await page.getByRole("searchbox").fill("quic");
         assert.equal(await page.locator(".g-card").count(), 1);
@@ -862,7 +896,7 @@ async function main() {
         await modal().locator(".ivu-switch").click();
         await page.waitForFunction(() => document.body.innerText.includes("已开启，每秒探测"));
         await modal().locator(".ivu-modal-close").click();
-        assert.equal(await page.locator(".g-bottom-nav button").count(), 3);
+        assert.equal(await page.locator(".g-bottom-nav button").count(), 4);
         await page.locator(".g-bottom-nav").getByText("路由入口", { exact: true }).click();
         await page.locator(".g-page-heading h1").getByText("智能路由 · 入口", { exact: true }).waitFor();
         const count = probeCount;

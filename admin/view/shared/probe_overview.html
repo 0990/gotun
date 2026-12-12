@@ -50,11 +50,16 @@
                 <button type="button" class="g-probe-tooltip-close" aria-label="收起时段详情" @click="dismissDetails">收起</button>
             </div>
             <div v-if="selection" class="g-probe-reading"><span>首选隧道</span><span>{{ activeOwners }}</span></div>
-            <div v-for="track in tracks" :key="track.kind" class="g-probe-reading">
-                <span>{{ track.label }}</span>
-                <span v-if="!track.buckets[activeIndex].results.length">无记录</span>
-                <span v-for="result in track.buckets[activeIndex].results" :key="result.id" class="g-probe-reading-result">
-                    <i class="g-probe-swatch" :class="'g-probe-color-' + result.color"></i>{{ result.label }} {{ result.count }} 次{{ result.percent ? '（' + result.percent + '）' : '' }}
+            <div v-for="reading in activeReadings" :key="reading.kind" class="g-probe-reading">
+                <span>{{ reading.label }}</span>
+                <span v-if="!reading.results.length">无记录</span>
+                <span v-if="reading.band" class="g-probe-reading-result">
+                    <i class="g-probe-swatch" :class="'g-probe-color-' + reading.band.color"></i>
+                    P95 {{ reading.p95 }} ms · {{ reading.band.label }}
+                </span>
+                <span v-for="result in reading.results" :key="result.id" class="g-probe-reading-result">
+                    <i v-if="!reading.band || result.id === 'failed'" class="g-probe-swatch" :class="'g-probe-color-' + result.color"></i>
+                    {{ result.label }} {{ result.count }} 次{{ result.percent ? '（' + result.percent + '）' : '' }}
                 </span>
             </div>
             <div v-for="(event, index) in activeSwitches" :key="index" class="g-probe-switch-detail">
@@ -65,7 +70,7 @@
     </div>
 </template>
 <script type="text/javascript">
-// 同一格保留各状态的计数，按影响最重的结果选色，再按占比区分深浅。
+// 失败和共同失败优先于延迟分档。保留原始状态计数，供时段详情和入口页使用。
 const results = [
     { id: "failed", label: "失败" },
     { id: "common_failure", label: "共同失败" },
@@ -79,12 +84,23 @@ function timeText(ms) {
     return new Date(ms + 8 * 3600000).toISOString().slice(0, 19);
 }
 
-function trackStyle(buckets) {
+function latencyBand(bands, ms) {
+    return bands && Number.isFinite(ms) && bands.find(band => ms <= band.max);
+}
+
+function trackStyle(buckets, bands) {
+    const colors = buckets.map(bucket => {
+        if (!bucket.failed) {
+            const band = latencyBand(bands, bucket.p95);
+            if (band) return band.color;
+        }
+        return bucket.color;
+    });
     const stops = [];
     let start = 0;
     for (let index = 1; index <= buckets.length; index++) {
-        if (index < buckets.length && buckets[index].color === buckets[start].color) continue;
-        const color = "var(--g-probe-" + buckets[start].color + ") ";
+        if (index < buckets.length && colors[index] === colors[start]) continue;
+        const color = "var(--g-probe-" + colors[start] + ") ";
         stops.push(color + (start / buckets.length * 100) + "%", color + (index / buckets.length * 100) + "%");
         start = index;
     }
@@ -94,7 +110,7 @@ function trackStyle(buckets) {
 module.exports = {
     props: {
         name: String, overview: Object, series: Object, unavailable: Boolean, tunnel: Object,
-        selection: Boolean, members: Array, preferred: String, disabled: Boolean,
+        latencyBands: Array, selection: Boolean, members: Array, preferred: String, disabled: Boolean,
         fullPath: { type: Boolean, default: true },
     },
     data: function () {
@@ -169,8 +185,9 @@ module.exports = {
             }
             return tracks.map(track => {
                 const counts = Array.from({ length: this.bucketCount }, () => ({}));
-                for (const bucket of (this.series && this.series[track.kind]) || []) counts[bucket.index][bucket.status] = bucket.count;
-                const buckets = counts.map(cell => {
+                for (const bucket of series[track.kind] || []) counts[bucket.index][bucket.status] = bucket.count;
+                const latencies = series.p95 && series.p95[track.kind];
+                const buckets = counts.map((cell, index) => {
                     const observed = results.filter(result => cell[result.id] > 0)
                         .map(result => ({ ...result, count: cell[result.id] }));
                     const total = observed.reduce((sum, result) => sum + result.count, 0);
@@ -183,7 +200,10 @@ module.exports = {
                             result.color += "-light";
                         }
                     }
-                    return { results: observed, color: observed.length ? observed[0].color : "empty" };
+                    return {
+                        results: observed, color: observed.length ? observed[0].color : "empty",
+                        failed: cell.failed || cell.common_failure, p95: latencies && latencies[index],
+                    };
                 });
                 let emptyLabel = "";
                 if (!buckets.some(bucket => bucket.results.length)) {
@@ -191,12 +211,20 @@ module.exports = {
                     if (this.selection && track.kind === "route" && !this.fullPath) emptyLabel = "旧版单跳入口";
                     if (track.kind === "echo" && this.echo && this.echo.count) emptyLabel = "等待首个 10 秒时段";
                 }
-                return { ...track, buckets, emptyLabel, style: trackStyle(buckets) };
+                return { ...track, buckets, emptyLabel };
             });
         },
         chartTracks: function () {
-            if (!this.selection) return this.tracks;
-            return [{ kind: "selection", label: "首选隧道", emptyLabel: this.segments.length ? "" : "暂无首选记录" }, ...this.tracks];
+            // 拖动滑块只更新色带，复用每格的计数和占比。
+            const tracks = this.tracks.map(track => ({ ...track, style: trackStyle(track.buckets, this.latencyBands) }));
+            if (this.selection) tracks.unshift({ kind: "selection", label: "首选隧道", emptyLabel: this.segments.length ? "" : "暂无首选记录" });
+            return tracks;
+        },
+        activeReadings() {
+            return this.tracks.map(({ kind, label, buckets }) => {
+                const { results, p95 } = buckets[this.activeIndex];
+                return { kind, label, results, p95, band: latencyBand(this.latencyBands, p95) };
+            });
         },
         ticks: function () {
             const { since_ms: since, until_ms: until } = this.overview;
