@@ -102,31 +102,42 @@ jobs:
         id: targets
         shell: bash
         env:
-          ONLINE_TARGETS: ${{ inputs.online_targets }}
           DEPLOY_HOSTS: ${{ secrets.GOTUN_DEPLOY_TARGETS }}
         run: |
-          selected=${ONLINE_TARGETS//[[:space:]]/}
+          # 从事件文件读取输入，避免 runner 在步骤开始时打印主机名。
+          online_targets=$(python3 -c 'import json, sys; print((json.load(sys.stdin).get("inputs") or {}).get("online_targets") or "")' < "$GITHUB_EVENT_PATH")
+          selected=${online_targets//[[:space:]]/}
           [[ "$selected" != '[]' ]] || exit 0
 
           host_pattern='[[:space:]]*[a-zA-Z0-9][a-zA-Z0-9.-]*[[:space:]]*'
           list_pattern="^$host_pattern(,$host_pattern)*$"
-          if [[ ! "$DEPLOY_HOSTS" =~ $list_pattern || ( -n "$selected" && ! "$ONLINE_TARGETS" =~ $list_pattern ) ]]; then
+          if [[ ! "$DEPLOY_HOSTS" =~ $list_pattern || ( -n "$selected" && ! "$online_targets" =~ $list_pattern ) ]]; then
             echo "请在 GOTUN_DEPLOY_TARGETS 和 online_targets 中使用逗号分隔的 MagicDNS 名称。" >&2
             exit 1
           fi
           configured=${DEPLOY_HOSTS//[[:space:]]/}
-          IFS=, read -ra hosts <<< "${selected:-$configured}"
-          for host in "${hosts[@]}"; do
-            if [[ ",$configured," != *",$host,"* ]]; then
-              echo "部署目标 $host 未在 GOTUN_DEPLOY_TARGETS 中配置。" >&2
-              exit 1
+          IFS=, read -ra configured_hosts <<< "$configured"
+          declare -A target_numbers=()
+          for index in "${!configured_hosts[@]}"; do
+            host=${configured_hosts[index]}
+            if [[ -z ${target_numbers[$host]:-} ]]; then
+              target_numbers[$host]=$((index + 1))
+              echo "::add-mask::$host"
             fi
-            echo "::add-mask::$host"
           done
 
           umask 077
           target_file=$(mktemp "$RUNNER_TEMP/gotun-targets.XXXXXX")
-          printf '%s\n' "${hosts[@]}" | awk '!seen[$0]++' > "$target_file"
+          IFS=, read -ra hosts <<< "${selected:-$configured}"
+          for index in "${!hosts[@]}"; do
+            host=${hosts[index]}
+            number=${target_numbers[$host]:-}
+            if [[ -z "$number" ]]; then
+              echo "online_targets 的第 $((index + 1)) 项未在 GOTUN_DEPLOY_TARGETS 中配置。" >&2
+              exit 1
+            fi
+            printf '%s\t%s\n' "$number" "$host"
+          done | awk '!seen[$1]++' > "$target_file"
           printf 'file=%s\n' "$target_file" >> "$GITHUB_OUTPUT"
 
       - name: 下载部署产物
@@ -160,21 +171,28 @@ jobs:
           checksum=${checksum%% *}
           remote_script=$(cat <<'BASH'
           set -euo pipefail
-          cd /data/gotun
           service=$1
           checksum=$2
-
-          # 与服务器上的一键更新脚本共用安装目录锁。
-          exec 9>.gotun-update.lock
-          flock -n 9 || { echo "另一个更新任务正在运行。" >&2; exit 1; }
-          [[ -f gotun && ! -L gotun ]] || { echo "安装目录中没有 gotun 二进制文件。" >&2; exit 1; }
-          systemctl cat -- "$service" >/dev/null
-          work_dir=$(mktemp -d .gotun-update.XXXXXX)
+          work_dir=
           rollback_needed=0
+
+          log_phase() {
+            phase=$1
+            printf '远端：%s。\n' "$phase" >&2
+          }
 
           cleanup() {
             local status=$?
+            if (( status != 0 )); then
+              printf '远端失败阶段：%s（退出码 %s）。\n' "$phase" "$status" >&2
+              case "$phase" in
+                重启服务|检查服务状态)
+                  timeout 5s systemctl show --property=ActiveState,SubState,Result,ExecMainCode,ExecMainStatus -- "$service" >&2 || true
+                  ;;
+              esac
+            fi
             if (( rollback_needed )); then
+              echo "远端：尝试恢复旧二进制。" >&2
               if cp -p -- gotun.old "$work_dir/gotun.rollback" &&
                  mv -fT -- "$work_dir/gotun.rollback" gotun &&
                  timeout 30s systemctl restart -- "$service" &&
@@ -183,25 +201,43 @@ jobs:
               else
                 echo "自动回滚失败，旧二进制保存在 gotun.old。" >&2
               fi
-              status=1
             fi
-            rm -rf -- "$work_dir"
+            if [[ -n "$work_dir" ]]; then
+              rm -rf -- "$work_dir"
+            fi
             exit "$status"
           }
+
+          log_phase 检查安装目录和服务
           trap cleanup EXIT
           trap 'exit 129' HUP
           trap 'exit 130' INT
           trap 'exit 143' TERM
 
+          cd /data/gotun
+          # 与服务器上的一键更新脚本共用安装目录锁。
+          exec 9>.gotun-update.lock
+          flock -n 9 || { echo "另一个更新任务正在运行。" >&2; exit 1; }
+          [[ -f gotun && ! -L gotun ]] || { echo "安装目录中没有 gotun 二进制文件。" >&2; exit 1; }
+          systemctl cat -- "$service" >/dev/null
+          work_dir=$(mktemp -d .gotun-update.XXXXXX)
+
+          log_phase 接收部署二进制
           cat > "$work_dir/gotun.new"
+          log_phase "校验二进制的 SHA256"
           printf '%s  %s\n' "$checksum" "$work_dir/gotun.new" | sha256sum --check --status ||
             { echo "新二进制的 SHA256 校验失败。" >&2; exit 1; }
+
+          log_phase 备份并替换二进制
           chmod 755 "$work_dir/gotun.new"
           cp -p -- gotun "$work_dir/gotun.old"
           mv -fT -- "$work_dir/gotun.old" gotun.old
           rollback_needed=1
           mv -fT -- "$work_dir/gotun.new" gotun
+
+          log_phase 重启服务
           timeout 30s systemctl restart -- "$service"
+          log_phase 检查服务状态
           main_pid=$(systemctl show --property=MainPID --value -- "$service")
           [[ "$main_pid" =~ ^[1-9][0-9]*$ ]] || { echo "新版本没有运行中的主进程。" >&2; exit 1; }
           sleep 5
@@ -209,24 +245,30 @@ jobs:
           [[ $(systemctl show --property=MainPID --value -- "$service") == "$main_pid" ]] ||
             { echo "新版本启动后发生了异常重启。" >&2; exit 1; }
           rollback_needed=0
+          echo "远端：部署完成。" >&2
           BASH
           )
           # 将固定脚本作为远程 Bash 的参数，SSH 标准输入用于传输二进制。
           remote_script=${remote_script//\'/\'\\\'\'}
           failed=0
-          while IFS= read -r host; do
-            if ! tailscale ping --tsmp -c 3 "$host" >/dev/null &&
-               ! tailscale ping -c 3 --until-direct=false "$host" >/dev/null; then
-              echo "部署目标 $host 的 Tailscale 连接失败。" >&2
+          while IFS=$'\t' read -r number host; do
+            target="部署目标 #$number"
+            printf '[%s] 检查 Tailscale 连通性。\n' "$target"
+            if tailscale ping --tsmp -c 3 "$host" >/dev/null; then
+              printf '[%s] TSMP 探测通过。\n' "$target"
+            elif tailscale ping -c 3 --until-direct=false "$host" >/dev/null; then
+              printf '[%s] 通过 Tailscale ping 确认连通。\n' "$target"
+            else
+              printf '::error title=%s::TSMP 和 Tailscale ping 均失败（后者退出码 %s）。\n' "$target" "$?"
               failed=1
               continue
             fi
 
-            echo "正在部署 $host。"
+            printf '[%s] 正在建立 SSH 连接并启动远端部署脚本。\n' "$target"
             if tailscale ssh "root@$host" "bash -c '$remote_script' gotun-deploy '$SERVICE' '$checksum'" < "$artifact"; then
-              echo "部署目标 $host 更新成功。"
+              printf '[%s] 更新成功。\n' "$target"
             else
-              echo "部署目标 $host 更新失败。" >&2
+              printf '::error title=%s::SSH 部署失败（退出码 %s），见该目标的最后一条阶段日志。\n' "$target" "$?"
               failed=1
             fi
           done < "$TARGET_FILE"

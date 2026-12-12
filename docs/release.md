@@ -52,5 +52,11 @@ GitHub 托管 runner 通过 OIDC 临时加入 tailnet，再用 `tailscale ssh` �
 二进制。部署会校验 SHA256、备份旧二进制到 `gotun.old`，然后重启并检查所配置的
 服务。启动检查失败时会尝试恢复旧二进制并重启。
 
+Actions 日志中的 `部署目标 #N` 对应 `GOTUN_DEPLOY_TARGETS` 里从 1 开始的配置位置。
+例如配置 `server-a,server-b` 时，单独部署 `server-b` 也会显示为 `部署目标 #2`。
+配置中的 MagicDNS 名称在公开日志中会被遮盖。失败时查看该目标的最后一条阶段日志。
+如果最后只显示「正在建立 SSH 连接并启动远端部署脚本」，表示日志尚未收到远端输出。
+如果重启或健康检查失败，日志会在回滚前尝试记录 systemd 的服务状态和进程退出信息。
+
 [Tailscale GitHub Action](https://tailscale.com/docs/integrations/github/github-action) ·
 [Tailscale SSH](https://tailscale.com/docs/features/tailscale-ssh)
