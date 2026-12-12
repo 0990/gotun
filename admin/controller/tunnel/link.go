@@ -40,12 +40,18 @@ func RefreshUpstreamHop(m *tun.Manager) http.HandlerFunc {
 	})
 }
 
-// 仅供节点间查询单跳最新值，无管理权限。令牌未配置时不开放。
+// 仅供节点间验证令牌和查询单跳最新值，无管理权限。
 func LinkHop(m *tun.Manager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		token := m.LocalRelayToken()
 		if len(token) < 24 || subtle.ConstantTimeCompare([]byte("Bearer "+token), []byte(r.Header.Get("Authorization"))) != 1 {
 			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("check") == "1" {
+			w.Header().Set(tun.RelayCheckHeader, "1")
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		h, ok := m.LocalHop(r.FormValue("name"))
@@ -54,7 +60,6 @@ func LinkHop(m *tun.Manager) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(h)
 	}
 }

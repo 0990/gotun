@@ -23,6 +23,8 @@ import (
 const hopPrefix = "GOTUN-HOP-1"
 const hopBody = len(hopPrefix) + 1 + 8 + 16
 
+const RelayCheckHeader = "X-Gotun-Relay"
+
 func hopSign(b []byte, key string) {
 	mac := hmac.New(sha256.New, []byte(key))
 	mac.Write(b[:hopBody])
@@ -162,28 +164,12 @@ func (l *linkMonitor) fetchHop(ctx context.Context) (HopSample, error) {
 	if up.Address == "" {
 		return h, errors.New("请在 RELAY 中配置上游节点")
 	}
-	target, err := relayURL(up.Address)
+	r, err := requestRelayHop(ctx, up, url.Values{"name": {l.cfg.Probe.RemoteTunnel}})
 	if err != nil {
 		return h, err
-	}
-	if len(up.Token) < 24 {
-		return h, errors.New("上游查询令牌未配置或过短")
-	}
-	target.Path = "/api/link/hop"
-	target.RawPath = ""
-	target.RawQuery = url.Values{"name": {l.cfg.Probe.RemoteTunnel}}.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
-	if err != nil {
-		return h, err
-	}
-	req.Header.Set("Authorization", "Bearer "+up.Token)
-	client := http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	r, err := client.Do(req)
-	if err != nil {
-		return h, errors.New("上游节点连接失败")
 	}
 	defer r.Body.Close()
-	if r.StatusCode != 200 {
+	if r.StatusCode != http.StatusOK {
 		return h, fmt.Errorf("上游查询返回 HTTP %d", r.StatusCode)
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 2048)).Decode(&h); err != nil {
@@ -194,4 +180,28 @@ func (l *linkMonitor) fetchHop(ctx context.Context) (HopSample, error) {
 		return h, errors.New("上游样本已过期或无效")
 	}
 	return h, nil
+}
+
+func requestRelayHop(ctx context.Context, up relayUpstream, query url.Values) (*http.Response, error) {
+	target, err := relayURL(up.Address)
+	if err != nil {
+		return nil, err
+	}
+	if len(up.Token) < 24 {
+		return nil, errors.New("上游查询令牌未配置或过短")
+	}
+	target.Path = "/api/link/hop"
+	target.RawPath = ""
+	target.RawQuery = query.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+up.Token)
+	client := http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	r, err := client.Do(req)
+	if err != nil {
+		return nil, errors.New("上游节点连接失败")
+	}
+	return r, nil
 }

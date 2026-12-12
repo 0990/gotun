@@ -70,6 +70,8 @@ func Register(assets embed.FS, listen string, mgr *tun.Manager, svcMgr *service.
 	h.HandleFunc("GET /api/link/hop", tunnel.LinkHop(mgr))
 	protected("GET /api/relay", relay.Get(mgr))
 	protected("PUT /api/relay", relay.Save(mgr))
+	protected("GET /api/relay/local-token", relay.LocalToken(mgr))
+	protected("POST /api/relay/test", relay.TestUpstream(mgr))
 	// Route tag tunnel
 	protected("/api/tunnel/list", tunnel.List(mgr, version))
 	protected("/api/tunnel/delete", tunnel.Delete(mgr))

@@ -1,10 +1,13 @@
 package tun
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -44,6 +47,15 @@ type RelayUpdate struct {
 type RelayUpstreamUpdate struct {
 	RelayUpstreamView
 	Token string `json:"token"`
+}
+
+func (up RelayUpstreamUpdate) resolve(saved relayUpstream) relayUpstream {
+	address := strings.TrimSpace(up.Address)
+	token := up.Token
+	if token == "" && saved.Address == address {
+		token = saved.Token
+	}
+	return relayUpstream{Address: address, Token: token}
 }
 
 func validRelayToken(token string) bool {
@@ -136,15 +148,11 @@ func (m *Manager) SaveRelay(update RelayUpdate) error {
 		cfg.LocalToken = *update.LocalToken
 	}
 	for _, up := range update.Upstreams {
-		alias, address := strings.TrimSpace(up.Alias), strings.TrimSpace(up.Address)
+		alias := strings.TrimSpace(up.Alias)
 		if _, exists := cfg.Upstreams[alias]; exists {
 			return errors.New("上游别名重复")
 		}
-		token := up.Token
-		if prev, ok := old.Upstreams[alias]; ok && prev.Address == address && token == "" {
-			token = prev.Token
-		}
-		cfg.Upstreams[alias] = relayUpstream{Address: address, Token: token}
+		cfg.Upstreams[alias] = up.resolve(old.Upstreams[alias])
 	}
 	if err := cfg.validate(); err != nil {
 		return err
@@ -154,6 +162,35 @@ func (m *Manager) SaveRelay(update RelayUpdate) error {
 	}
 	m.relay = &cfg
 	return nil
+}
+
+func (m *Manager) TestRelayUpstream(ctx context.Context, up RelayUpstreamUpdate) error {
+	var saved relayUpstream
+	if up.Token == "" {
+		m.relayMu.RLock()
+		saved = m.currentRelayLocked().Upstreams[strings.TrimSpace(up.Alias)]
+		m.relayMu.RUnlock()
+	}
+	target := up.resolve(saved)
+	if !validRelayToken(target.Token) {
+		return errors.New("请填写至少 24 个可见 ASCII 字符的上游令牌")
+	}
+	r, err := requestRelayHop(ctx, target, url.Values{"check": {"1"}})
+	if err != nil {
+		return err
+	}
+	defer r.Body.Close()
+	switch r.StatusCode {
+	case http.StatusNoContent:
+		if r.Header.Get(RelayCheckHeader) == "1" {
+			return nil
+		}
+		return errors.New("上游未返回有效的 RELAY 测试响应")
+	case http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden:
+		return fmt.Errorf("上游未通过 RELAY 验证（HTTP %d），请检查管理地址、令牌和上游版本", r.StatusCode)
+	default:
+		return fmt.Errorf("上游测试返回 HTTP %d", r.StatusCode)
+	}
 }
 
 func (m *Manager) LocalRelayToken() string {
