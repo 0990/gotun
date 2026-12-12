@@ -49,12 +49,23 @@ async function main(){
     }
     save("entry.route",{uuid:"entry",name:"entry",mode:"input",listen:"127.0.0.1:0",members:["tcp"]});
     const proc=spawn(path.resolve(process.argv[2]),[],{cwd:root,windowsHide:true,stdio:"ignore"});
-    const upstreamRequests=[];
+    const upstreamRequests=[], historyWindows=[];
     let upstreamAt;
     const upstream=http.createServer((req,res)=>{
-        upstreamRequests.push(req.url);
-        upstreamAt ||= Date.now();
+        const q=new URL(req.url,base).searchParams;
         res.setHeader("Content-Type","application/json");
+        if(q.has("since")){
+            const since=Number(q.get("since")),until=Number(q.get("until")),step=10000;
+            historyWindows.push(until-since);
+            if(until-since===600000){
+                const at=Math.ceil(since/step)*step;
+                const trends=Array.from({length:58},(_,i)=>({series:"hop",at:at+i*step,count:5,failed:0,slow:0,p95:37}));
+                res.end(JSON.stringify({since,until,step,trends,events:[]}));
+                return;
+            }
+            // 模拟旧版上游忽略区间参数，只返回最新值。
+        }else upstreamRequests.push(req.url);
+        upstreamAt ||= Date.now();
         res.end(JSON.stringify({at:upstreamAt,rtt:30,failed:false}));
     });
     let browser;
@@ -196,7 +207,7 @@ async function main(){
         const echoLane=page.locator(".lq-lane").filter({hasText:"Echo 端到端"});
         const remoteLane=page.locator(".lq-lane").filter({hasText:"上游单跳"});
         await remoteLane.waitFor();
-        const height=async (lane,index)=>Number(await lane.locator("rect").nth(index).getAttribute("height"));
+        const height=async (lane,index)=>Number(await lane.locator('rect:not([fill="transparent"])').nth(index).getAttribute("height"));
         assert.equal(await height(echoLane,0),await height(remoteLane,0));
         assert.ok(Math.abs(await height(remoteLane,1)/await height(remoteLane,0)-200/30)<1e-9);
         assert.deepEqual(await echoLane.locator(".lq-latency-ticks span").allTextContents(),await remoteLane.locator(".lq-latency-ticks span").allTextContents());
@@ -233,18 +244,32 @@ async function main(){
         await page.getByLabel("上游隧道名").fill("远端隧道");
         await page.getByRole("button",{name:"保存配置",exact:true}).click();
         await page.waitForURL("**/#/tunnel/list");
-        assert.equal(upstreamRequests.length,0,"配置或隧道列表不应触发上游查询");
+        assert.equal(upstreamRequests.length+historyWindows.length,0,"配置或隧道列表不应触发上游查询");
         const upstreamResult=()=>page.waitForResponse(r=>new URL(r.url()).pathname==="/api/link/upstream" && r.request().method()==="POST");
         await Promise.all([upstreamResult(),readPath("/api/link/history"),page.getByRole("link",{name:"tcp 质量详情",exact:true}).click()]);
         const upstreamStats=page.locator(".lq-data").filter({hasText:"上游单跳"});
         await upstreamStats.getByText(/P95 30 ms · 失败 0\/1/).waitFor();
         assert.deepEqual(upstreamRequests,["/api/link/hop?name="+encodeURIComponent("远端隧道")]);
+        await remoteLane.getByText("峰值 37 ms").waitFor();
+        assert.equal(await remoteLane.locator(".lq-sample").count(),58);
+        await remoteLane.locator(".lq-sample").nth(10).hover();
+        await page.locator(".lq-tip").filter({hasText:/37 ms · 5 次/}).waitFor();
+        assert.deepEqual(historyWindows,[600000]);
+        await page.getByLabel("趋势时间范围").selectOption("1h");
+        await page.getByText(/请升级上游 gotun/).waitFor();
+        assert.equal(await remoteLane.count(),0);
+        await echoLane.waitFor();
+        assert.equal(upstreamRequests.length,1,"切换历史范围不应重复查询最新样本");
+        await page.getByLabel("趋势时间范围").selectOption("10m");
+        await remoteLane.waitFor();
+        assert.deepEqual(historyWindows,[600000,3600000,600000]);
         const linkReads=["/api/link/list","/api/link/history","/api/link/upstream"];
         const initialLinkReads=requestCount(...linkReads);
         await page.waitForTimeout(10500);
         assert.equal(requestCount(...linkReads),initialLinkReads,"质量详情闲置时不应定时刷新");
-        await Promise.all([upstreamResult(),readPath("/api/link/list"),page.getByRole("button",{name:"刷新",exact:true}).click()]);
+        await Promise.all([upstreamResult(),readPath("/api/link/history"),readPath("/api/link/list"),page.getByRole("button",{name:"刷新",exact:true}).click()]);
         assert.equal(upstreamRequests.length,2,"手动刷新应查询上游");
+        assert.equal(historyWindows.length,4,"手动刷新应重查上游历史");
         assert.match(await upstreamStats.innerText(),/失败 0\/1/,"重复的样本不应重复统计");
         await page.getByRole("button",{name:"对比其他隧道"}).click();
         const tcpSelection=page.locator(".lq-list tbody tr").filter({hasText:"tcp"}).getByRole("checkbox");

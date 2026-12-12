@@ -47,7 +47,7 @@
                 <div class="lq-path"><span>本机</span> → <span>下一跳 {{ metric(r.series.hop,'p95') }}</span>
                     <template v-if="r.remote"> → <span>{{ r.remote }} {{ upstreamQueries[r.uuid] ? '查询中…' : (r.remote_error ? '—' : metric(r.series.remote,'p95')) }}</span></template>
                 </div>
-                <p v-if="r.remote_error" class="lq-bad">上游数据不可用 · {{ r.remote_error }}</p>
+                <p v-if="r.remote_error" class="lq-bad">上游最新样本不可用 · {{ r.remote_error }}</p>
                 <div v-for="(s,k) in r.series" :key="k" class="lq-data">
                     <strong>{{ labels[k] }}</strong><span>P95 {{ metric(s,'p95') }} · 失败 {{ s.failed }}/{{ s.count }} · {{ s.at ? clock(s.at) : '待采样' }}</span>
                     <p v-if="s.last_error" class="lq-bad">{{ s.last_error }}</p>
@@ -71,8 +71,13 @@
         </div>
         <section class="g-panel lq-card" v-if="picked.length">
             <div class="lq-key"><span>绿 · 正常</span><span>橙 · 慢</span><span>红 · 失败</span><span>空白 · 无样本</span></div>
-            <p>各行共用毫秒刻度。柱高表示该格内最高 P95，HTTPS 显示最慢请求。每格 {{ step/1000 }} 秒，悬停或轻触查看详情。</p>
-            <div v-if="!lanes.length" class="lq-empty">此区间还没有历史数据，首个统计桶结束后显示。</div>
+            <p>各行共用毫秒刻度。柱高表示该格内最高 P95，HTTPS 显示最慢请求。低延迟样本用底部短线标示。每格 {{ step/1000 }} 秒，悬停或轻触查看详情。</p>
+            <template v-for="r in picked">
+                <p v-if="histories[r.uuid] && histories[r.uuid].remote_error" :key="r.uuid" class="lq-bad">{{ r.name }} · 上游单跳历史不可用 · {{ histories[r.uuid].remote_error }}</p>
+                <p v-else-if="r.remote && histories[r.uuid] && !(histories[r.uuid].trends || []).some(p=>p.series==='remote')" :key="r.uuid">{{ r.name }} · 上游在此区间没有单跳记录</p>
+            </template>
+            <div v-if="historyLoading" class="lq-empty">正在加载历史数据…</div>
+            <div v-else-if="!lanes.length" class="lq-empty">此区间还没有历史数据，首个统计桶结束后显示。</div>
             <div class="lq-lane" v-for="lane in lanes" :key="lane.title">
                 <div><strong>{{ lane.title }}</strong><small>峰值 {{ lane.peak }} ms</small></div>
                 <div class="lq-plot">
@@ -81,7 +86,8 @@
                         <line v-for="tick in latencyTicks" :key="tick.ms" class="lq-gridline" x1="0" x2="720" :y1="tick.y" :y2="tick.y"/>
                         <g v-for="(p,i) in lane.points" :key="i" class="lq-sample" @mouseenter="hint=p.tip" @click="hint=p.tip">
                             <title>{{ p.tip }}</title>
-                            <rect v-if="p.h > 0" :x="p.x" :width="p.w" :y="64-p.h" :height="p.h" :fill="p.color"/>
+                            <rect :x="p.x" :width="p.w" height="64" fill="transparent"/>
+                            <rect v-if="p.h >= 2" :x="p.x" :width="p.w" :y="64-p.h" :height="p.h" :fill="p.color"/>
                             <line v-else :x1="p.x" :x2="p.x+p.w" y1="63" y2="63" :stroke="p.color" stroke-width="2"/>
                         </g>
                     </svg>
@@ -121,7 +127,7 @@ module.exports = {
     data() {
         return {
             rows:[], routes:[], routeID:"", decisions:[], histories:{}, selected:[], query:"", updated:0, loading:false, error:"", hint:"",
-            windowSize:"10m", token:0, decisionToken:0, upstreamQueries:{},
+            windowSize:"10m", historyLoading:false, token:0, decisionToken:0, upstreamQueries:{},
             focused:!!this.$route.query.uuid,
             labels:{echo:"Echo 端到端", first:"新连接首包", hop:"本地单跳", remote:"上游单跳", dns:"DNS"},
             status:{normal:"正常",slow:"慢",failed:"失败",common_failure:"共同失败"},
@@ -220,8 +226,7 @@ module.exports = {
                 }
                 if(!this.updated)this.selected=this.focused ? [this.$route.query.uuid] : this.rows.filter(r=>r.series.echo).slice(0,2).map(r=>r.uuid);
                 else {
-                    if(queryUpstreams)await this.loadUpstreams(this.picked);
-                    await this.loadHistory(true);
+                    await Promise.all([this.loadHistory(true), queryUpstreams && this.loadUpstreams(this.picked)]);
                 }
                 this.updated=Date.now();
             }catch(e){this.error=e.message;}finally{this.loading=false;}
@@ -248,12 +253,15 @@ module.exports = {
         },
         async loadHistory(keep){
             const token=++this.token;
-            if(!keep){this.histories={};this.hint="";}
+            this.historyLoading=true;
+            this.hint="";
+            if(!keep)this.histories={};
             try{
                 const histories={};
                 await Promise.all(this.picked.map(async r=>{histories[r.uuid]=await this.request("/api/link/history",{uuid:r.uuid,window:this.windowSize});}));
                 if(token===this.token)this.histories=histories;
             }catch(e){if(token===this.token)this.error=e.message;}
+            finally{if(token===this.token)this.historyLoading=false;}
         },
         async loadDecisions(){
             const token=++this.decisionToken;

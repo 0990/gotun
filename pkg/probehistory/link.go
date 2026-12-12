@@ -31,15 +31,26 @@ type Trend struct {
 	P95    int64  `json:"p95"`
 }
 type LinkHistory struct {
-	Trends []Trend     `json:"trends"`
-	Events []LinkPoint `json:"events"`
-	Since  int64       `json:"since"`
-	Until  int64       `json:"until"`
-	Step   int64       `json:"step"`
+	Trends      []Trend     `json:"trends"`
+	Events      []LinkPoint `json:"events"`
+	Since       int64       `json:"since"`
+	Until       int64       `json:"until"`
+	Step        int64       `json:"step"`
+	RemoteError string      `json:"remote_error,omitempty"`
+}
+
+func (s *Store) LinkHistory(ctx context.Context, owner string, now time.Time, window time.Duration) (LinkHistory, error) {
+	return s.linkHistory(ctx, owner, now, window, false)
+}
+
+// HopHistory 仅向 RELAY 查询方提供本机单跳，过滤发生在聚合和事件截断之前。
+func (s *Store) HopHistory(ctx context.Context, owner string, now time.Time, window time.Duration) (LinkHistory, error) {
+	return s.linkHistory(ctx, owner, now, window, true)
 }
 
 // 显示宽时间范围时取各桶 P95 的最大值，避免平均分位数掩盖短时波动。
-func (s *Store) LinkHistory(ctx context.Context, owner string, now time.Time, window time.Duration) (LinkHistory, error) {
+// 旧版入口保存的 remote 是查询时的零散快照，不能与上游原始统计混合。
+func (s *Store) linkHistory(ctx context.Context, owner string, now time.Time, window time.Duration, hopOnly bool) (LinkHistory, error) {
 	window = min(30*24*time.Hour, max(10*time.Minute, window))
 	step := 10
 	if window > 6*time.Hour {
@@ -50,7 +61,8 @@ func (s *Store) LinkHistory(ctx context.Context, owner string, now time.Time, wi
 	h := LinkHistory{Since: now.Add(-window).UnixMilli(), Until: now.UnixMilli(), Step: width}
 	rows, err := s.db.QueryContext(ctx, `SELECT series,(at / ?) * ? AS bucket,
  sum(json_extract(payload,'$.count')),sum(json_extract(payload,'$.failed')),sum(json_extract(payload,'$.slow')),max(json_extract(payload,'$.p95'))
- FROM link_history WHERE owner=? AND step=? AND at BETWEEN ? AND ? GROUP BY series,bucket ORDER BY bucket`, width, width, owner, step, h.Since, h.Until)
+ FROM link_history WHERE owner=? AND step=? AND at BETWEEN ? AND ?
+ AND series!='remote' AND (NOT ? OR series='hop') GROUP BY series,bucket ORDER BY bucket`, width, width, owner, step, h.Since, h.Until, hopOnly)
 	if err != nil {
 		return h, err
 	}
@@ -63,6 +75,10 @@ func (s *Store) LinkHistory(ctx context.Context, owner string, now time.Time, wi
 		h.Trends = append(h.Trends, v)
 	}
 	if err := rows.Err(); err != nil {
+		return h, err
+	}
+	h.Events, err = s.linkEvents(ctx, owner, 0, h.Since, h.Until, hopOnly)
+	if err != nil || hopOnly {
 		return h, err
 	}
 	// HTTPS 沿用逐次业务历史，每格显示最慢请求，分入口展示。
@@ -82,11 +98,15 @@ func (s *Store) LinkHistory(ctx context.Context, owner string, now time.Time, wi
 	if err := httpRows.Err(); err != nil {
 		return h, err
 	}
-	h.Events, err = s.LinkEvents(ctx, owner, 0, h.Since, h.Until)
-	return h, err
+	return h, nil
 }
 func (s *Store) LinkEvents(ctx context.Context, owner string, step int, since, until int64) ([]LinkPoint, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT series,at,step,payload FROM link_history WHERE owner=? AND step=? AND at BETWEEN ? AND ? ORDER BY at DESC,id DESC LIMIT 100", owner, step, since, until)
+	return s.linkEvents(ctx, owner, step, since, until, false)
+}
+
+func (s *Store) linkEvents(ctx context.Context, owner string, step int, since, until int64, hopOnly bool) ([]LinkPoint, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT series,at,step,payload FROM link_history WHERE owner=? AND step=? AND at BETWEEN ? AND ?
+ AND series!='remote' AND (NOT ? OR series='hop') ORDER BY at DESC,id DESC LIMIT 100`, owner, step, since, until, hopOnly)
 	if err != nil {
 		return nil, err
 	}

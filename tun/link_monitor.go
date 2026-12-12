@@ -47,7 +47,7 @@ func newLinkMonitor(m *Manager, s *Server) *linkMonitor {
 	l.addr, _ = localListener(cfg.Input)
 	add := func(name string) *linkprobe.Tracker {
 		t := &linkprobe.Tracker{IndependentSamples: name == "remote"}
-		if m.history != nil {
+		if m.history != nil && name != "remote" {
 			t.Save = func(step int, at time.Time, data any) {
 				if err := m.history.RecordLink(cfg.UUID, name, step, at, data); err != nil {
 					logrus.WithError(err).Warn("保存链路历史失败")
@@ -132,11 +132,6 @@ func (l *linkMonitor) start() {
 				return
 			case now := <-tick.C:
 				for name, t := range l.series {
-					if name == "remote" {
-						l.remoteMu.Lock()
-						t.FlushBefore(now)
-						l.remoteMu.Unlock()
-					}
 					s := t.Snapshot(now)
 					values := map[string]float64{
 						"samples": float64(s.Count), "p50_ms": float64(s.P50), "p95_ms": float64(s.P95), "p99_ms": float64(s.P99),
@@ -228,10 +223,20 @@ func (m *Manager) LinkHistory(ctx context.Context, uuid string, window time.Dura
 	if m.history == nil {
 		return probehistory.LinkHistory{}, errors.New("历史库未启用")
 	}
-	if _, ok := m.GetServiceByUUID(uuid); !ok {
+	svc, ok := m.GetServiceByUUID(uuid)
+	if !ok {
 		return probehistory.LinkHistory{}, errors.New("隧道不存在")
 	}
-	return m.history.LinkHistory(ctx, uuid, time.Now(), window)
+	h, err := m.history.LinkHistory(ctx, uuid, time.Now(), window)
+	if err != nil {
+		return h, err
+	}
+	if p := svc.Cfg().Probe; p.RemoteNode != "" {
+		if err := m.appendHopHistory(ctx, p, &h); err != nil {
+			h.RemoteError = err.Error()
+		}
+	}
+	return h, nil
 }
 
 func (m *Manager) LinkDecisions(ctx context.Context, uuid string) ([]probehistory.LinkPoint, error) {
