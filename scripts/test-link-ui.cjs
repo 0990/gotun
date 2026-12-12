@@ -64,17 +64,25 @@ async function main(){
         browser=await chromium.launch({channel:process.env.PLAYWRIGHT_CHANNEL||"chrome",headless:true});
         const page=await browser.newPage({viewport:{width:1360,height:960}});
         const errors=[];
+        const requests=[];
         page.on("pageerror",e=>errors.push(String(e)));
         page.on("console",m=>{if(m.type()==="error")errors.push(m.text());});
+        page.on("request",request=>requests.push(new URL(request.url()).pathname));
+        const requestCount=(...paths)=>requests.filter(path=>paths.includes(path)).length;
+        const readPath=path=>page.waitForResponse(r=>new URL(r.url()).pathname===path);
         page.setDefaultTimeout(18000);
         for(let i=0;i<50;i++){
             try{const r=await fetch(base+"/api/link/list");if(r.ok)break;}catch{}
             await new Promise(r=>setTimeout(r,100));
         }
-        await page.goto(base+"/#/tunnel/list");
+        const tunnelReads=["/api/tunnel/list","/api/tunnel/probe_overview","/api/tunnel/traffic_overview"];
+        await Promise.all([...tunnelReads.map(readPath),page.goto(base+"/#/tunnel/list")]);
         await page.getByRole("link",{name:"质量对比",exact:true}).waitFor();
         const table=page.locator(".g-tunnel-table");
         await table.locator(".g-probe-echo").first().waitFor();
+        const initialTunnelReads=requestCount(...tunnelReads);
+        await page.waitForTimeout(10500);
+        assert.equal(requestCount(...tunnelReads),initialTunnelReads,"隧道列表闲置时不应定时刷新");
         // 先等自然十秒桶落盘，再点击真实的手动刷新按钮。
         const ready=overview=>["tcp","udp"].every(id=>overview.tunnels[id]?.echo?.length && overview.tunnels[id].echo_stats.count>0);
         const deadline=Date.now()+20000;
@@ -82,8 +90,9 @@ async function main(){
             assert.ok(Date.now()<deadline,"十秒聚合未到达隧道列表");
             await page.waitForTimeout(500);
         }
-        const [updated]=await Promise.all([page.waitForResponse("**/api/tunnel/probe_overview"),
+        const [updated,traffic]=await Promise.all([readPath("/api/tunnel/probe_overview"),readPath("/api/tunnel/traffic_overview"),
             page.getByRole("button",{name:"刷新列表",exact:true}).click()]);
+        assert.equal((await traffic.json()).code,200,"手动刷新应更新网速");
         const overview=(await updated.json()).data;
         assert.ok(ready(overview),"手动刷新未取到真实 Echo 时段");
         assert.equal(overview.until_ms-overview.since_ms,300000);
@@ -98,6 +107,15 @@ async function main(){
         assert.equal(await table.locator(".g-probe-echo").count(),2);
         assert.equal(await table.locator(".g-probe-route").count(),0);
         assert.equal(await table.locator(".g-probe-frame").count(),0);
+        await page.getByRole("button",{name:"检测工具"}).click();
+        const tools=page.locator(".ivu-modal-wrap:visible").filter({hasText:"单跳帧探测"});
+        const probeToggle=tools.locator(".ivu-switch");
+        const beforeProbe=requestCount(...tunnelReads);
+        await Promise.all([readPath("/api/tunnel/probe"),probeToggle.click()]);
+        await readPath("/api/tunnel/probe");
+        assert.equal(requestCount(...tunnelReads),beforeProbe,"持续帧探测不应定时刷新列表");
+        await probeToggle.click();
+        await tools.locator(".ivu-modal-close").click();
         for (const width of [1360,390,320]){
             await page.setViewportSize({width,height:930});
             await page.waitForTimeout(150);
@@ -217,13 +235,15 @@ async function main(){
         await page.waitForURL("**/#/tunnel/list");
         assert.equal(upstreamRequests.length,0,"配置或隧道列表不应触发上游查询");
         const upstreamResult=()=>page.waitForResponse(r=>new URL(r.url()).pathname==="/api/link/upstream" && r.request().method()==="POST");
-        await Promise.all([upstreamResult(),page.getByRole("link",{name:"tcp 质量详情",exact:true}).click()]);
+        await Promise.all([upstreamResult(),readPath("/api/link/history"),page.getByRole("link",{name:"tcp 质量详情",exact:true}).click()]);
         const upstreamStats=page.locator(".lq-data").filter({hasText:"上游单跳"});
         await upstreamStats.getByText(/P95 30 ms · 失败 0\/1/).waitFor();
         assert.deepEqual(upstreamRequests,["/api/link/hop?name="+encodeURIComponent("远端隧道")]);
-        await page.waitForResponse(r=>new URL(r.url()).pathname==="/api/link/list",{timeout:15000});
-        assert.equal(upstreamRequests.length,1,"页面自动刷新不应访问上游");
-        await Promise.all([upstreamResult(),page.getByRole("button",{name:"刷新",exact:true}).click()]);
+        const linkReads=["/api/link/list","/api/link/history","/api/link/upstream"];
+        const initialLinkReads=requestCount(...linkReads);
+        await page.waitForTimeout(10500);
+        assert.equal(requestCount(...linkReads),initialLinkReads,"质量详情闲置时不应定时刷新");
+        await Promise.all([upstreamResult(),readPath("/api/link/list"),page.getByRole("button",{name:"刷新",exact:true}).click()]);
         assert.equal(upstreamRequests.length,2,"手动刷新应查询上游");
         assert.match(await upstreamStats.innerText(),/失败 0\/1/,"重复的样本不应重复统计");
         await page.getByRole("button",{name:"对比其他隧道"}).click();
@@ -256,7 +276,7 @@ async function main(){
         await page.setViewportSize({width:320,height:820});
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"说明书溢出");
         assert.deepEqual(errors,[]);
-        console.log("通过：真实回环 TCP/UDP、质量详情和对比、统一延迟刻度、RELAY 配置持久化、上游下拉选择与按需查询、移动端布局和说明书。");
+        console.log("通过：真实回环 TCP/UDP、隧道和质量页手动刷新、统一延迟刻度、RELAY 配置与上游按需查询、移动端布局和说明书。");
     }finally{
         if(browser)await browser.close();
         if(upstream.listening)await new Promise(resolve=>upstream.close(resolve));

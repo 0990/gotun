@@ -228,7 +228,7 @@
             ></g-list-footer>
         </section>
         <p class="g-page-note">
-            <g-icon name="info"></g-icon>Echo 指标和探测图均显示近 5 分钟，每格 10 秒，共 30 格。网速按入口到出口为上传、出口到入口为下载，每 10 秒采样。
+            <g-icon name="info"></g-icon>Echo 指标和探测图均显示近 5 分钟，每格 10 秒，共 30 格。网速按入口到出口为上传、出口到入口为下载，每 10 秒采样。点击「刷新列表」查看最新数据。
         </p>
         <g-probe-history :target="historyTarget" @close="historyTarget = null"></g-probe-history>
         <i-modal v-model="toolsModal" title="检测工具" :width="560" class-name="g-dialog" footer-hide>
@@ -243,7 +243,7 @@
             <div class="g-form-section">单跳帧探测</div>
             <div class="g-inline-check">
                 <i-switch :value="probeEnabled" @on-change="invokeProbeToggle"></i-switch
-                ><span>{{ probeEnabled ? "已开启，每秒探测" : "按需每秒触发一次帧探测" }}</span>
+                ><span>{{ probeEnabled ? "已开启，每秒探测。点击「刷新列表」查看结果。" : "开启后每秒触发一次帧探测" }}</span>
             </div>
             <div class="g-form-section">列表与配置</div>
             <div class="g-tool-grid">
@@ -310,7 +310,6 @@ module.exports = {
             targetAddr: "127.0.0.1:1080",
             probeEnabled: false,
             probeTimer: null,
-            probeRefreshTimer: null,
             probePending: false,
             probeSessionId: 0,
             bandwidthPendingName: "",
@@ -336,7 +335,6 @@ module.exports = {
             trafficUnavailable: false,
             trafficPending: false,
             trafficRequestId: 0,
-            trafficTimer: null,
         };
     },
     props: ["page"],
@@ -415,11 +413,11 @@ module.exports = {
                 if (requestId === this.trafficRequestId) this.trafficPending = false;
             }
         },
-        // 服务异步启动，延迟刷新避免抓到中间态。停止探测时只取消探测触发的刷新。
-        refreshListDelayed(timer = "listRefreshTimer") {
-            clearTimeout(this[timer]);
-            this[timer] = setTimeout(() => {
-                this[timer] = null;
+        // 服务异步启动，延迟刷新避免抓到中间态。
+        refreshListDelayed() {
+            clearTimeout(this.listRefreshTimer);
+            this.listRefreshTimer = setTimeout(() => {
+                this.listRefreshTimer = null;
                 this.tableData();
             }, 300);
         },
@@ -449,9 +447,7 @@ module.exports = {
                 if (data.code !== 200) {
                     this.$Message.error(data.msg);
                     this.stopProbeLoop();
-                    return;
                 }
-                this.refreshListDelayed("probeRefreshTimer");
             } catch (error) {
                 if (!active()) return;
                 this.$Message.error(error?.message || "probe request failed");
@@ -466,10 +462,6 @@ module.exports = {
             if (this.probeTimer) {
                 clearInterval(this.probeTimer);
                 this.probeTimer = null;
-            }
-            if (this.probeRefreshTimer) {
-                clearTimeout(this.probeRefreshTimer);
-                this.probeRefreshTimer = null;
             }
             this.probePending = false;
         },
@@ -1003,7 +995,6 @@ module.exports = {
     created: function () {
         window.addEventListener("resize", this.handleMTRWindowResize);
         this.loadTraffic();
-        this.trafficTimer = setInterval(() => this.loadTraffic(), 10000);
         // 覆盖从 新建/编辑 页返回的场景：后端异步启动 Service，延迟刷新避免抓到启动中间态
         this.refreshListDelayed();
     },
@@ -1014,7 +1005,6 @@ module.exports = {
     },
     beforeDestroy: function () {
         window.removeEventListener("resize", this.handleMTRWindowResize);
-        clearInterval(this.trafficTimer);
         this.trafficRequestId++;
         if (this.mtrResizeTimer) {
             clearTimeout(this.mtrResizeTimer);
