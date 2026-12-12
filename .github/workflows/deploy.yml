@@ -1,4 +1,5 @@
 name: Deploy
+run-name: Deploy ${{ inputs.expected_tag || 'Latest' }}
 on:
   workflow_dispatch:
     inputs:
@@ -74,7 +75,7 @@ jobs:
           EXPECTED_TAG: ${{ inputs.expected_tag }}
         run: |
           tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\+[0-9A-Za-z.-]+)?$ ]]; then
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::最新正式版本格式不符合 update.sh 的要求。"
             exit 1
           fi
@@ -84,6 +85,13 @@ jobs:
           fi
           echo "部署版本：$tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: 检出更新脚本
+        if: steps.targets.outputs.file != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
 
       - name: 加入 Tailscale 网络
         if: steps.targets.outputs.file != ''
@@ -101,22 +109,41 @@ jobs:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -euo pipefail
-          # 仅通过 SSH 发送命令，下载和回滚均由目标机上的脚本完成。
+          # SSH 只传输小脚本，二进制由各目标机直接下载。
+          checksum=$(sha256sum scripts/update.sh)
+          checksum=${checksum%% *}
+          payload=$(base64 -w0 scripts/update.sh)
           remote_script=$(cat <<'BASH'
           set -euo pipefail
           cd /data/gotun
-          [[ -f update.sh && ! -L update.sh ]] || { echo "缺少普通文件 /data/gotun/update.sh" >&2; exit 1; }
-          timeout -k 90s 180s bash ./update.sh
+          umask 077
+          tmp=$(mktemp .update.sh.XXXXXX)
+          trap 'rm -f -- "$tmp"' EXIT
+          echo "$3" | base64 -d > "$tmp"
+          echo "$2  $tmp" | sha256sum --check --status || { echo "更新脚本校验失败。" >&2; exit 1; }
+          if [[ -L update.sh || ( -e update.sh && ! -f update.sh ) ]]; then
+            echo "update.sh 不是普通文件。" >&2
+            exit 1
+          fi
+          if [[ ! -f update.sh ]] || ! cmp -s "$tmp" update.sh; then
+            if [[ -f update.sh ]]; then
+              cp -pT --remove-destination -- update.sh update.sh.old
+            fi
+            chmod 755 "$tmp"
+            mv -fT -- "$tmp" update.sh
+          fi
+          GOTUN_EXPECTED_TAG="$1" timeout -k 90s 180s bash ./update.sh
           actual=$(timeout 10s ./gotun -version)
           [[ "$actual" == "$1" ]] || { echo "安装版本 $actual 与预期 $1 不一致。" >&2; exit 1; }
           BASH
           )
+          remote_script=${remote_script//\'/\'\\\'\'}
           failed=0
           while IFS=$'\t' read -r number host; do
             target="部署目标 #$number"
             echo "[$target] 正在通过 SSH 执行 /data/gotun/update.sh。"
-            # 显式关闭标准输入，避免 SSH 读走后续目标。为远端回滚预留时间。
-            if timeout -k 10s 300s tailscale ssh "root@$host" "bash -c '$remote_script' gotun-deploy '$RELEASE_TAG'" </dev/null; then
+            # 关闭标准输入，避免 SSH 读走后续目标。为远端回滚预留时间。
+            if timeout -k 10s 300s tailscale ssh "root@$host" "bash -c '$remote_script' gotun-deploy '$RELEASE_TAG' '$checksum' '$payload'" </dev/null; then
               echo "[$target] 已更新到 $RELEASE_TAG。"
             else
               status=$?

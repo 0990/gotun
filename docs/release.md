@@ -1,6 +1,6 @@
 # 版本发布流程
 
-将代码提交后，推送 `v主版本.次版本.补丁版本` 格式的标签，例如：
+将代码提交后，推送以 `v` 开头的三段或四段数字标签（如 `v26.12.12.2`），例如：
 
 ```sh
 git tag -a v0.3.5 -m "发布 v0.3.5"
@@ -25,11 +25,15 @@ git push --atomic origin master refs/tags/v0.3.5
 
 ## 通过 Tailscale SSH 部署
 
-先等待 **Publish Go Releases** 成功，并确认目标版本是 GitHub 上的最新正式 Release。
-在 **Actions → Deploy → Run workflow** 中选择 `master`。建议将 `expected_tag`
-填为本次正式版本（例如 `v26.12.12`）。若与 Latest 不一致，工作流会在连接服务器前退出。
-留空时使用当前 Latest。部署期间请避免发布新版本，因为各服务器会独立查询 Latest。
-工作流会在更新后核对实际版本，发现不一致时报告失败，不会自动降级。
+推送正式版本标签时，**Publish Go Releases** 在成功发布附件后使用内置
+`GITHUB_TOKEN`（触发任务需要 `actions: write`）启动 `master` 上独立的 **Deploy**
+工作流，自动填写 `expected_tag` 并部署全部已配置的目标。预发布和手动补发不会自动部署。
+发布任务成功仅表示已提交部署请求，请在 **Deploy** 查看各服务器的更新结果。
+
+手动重试时，在 **Actions → Deploy → Run workflow** 中选择 `master`。
+建议将 `expected_tag` 填为本次正式版本。留空时使用当前 Latest。
+工作流和每台服务器均会在更新前核对 Latest，若与预期不一致则停止更新。
+工作流还会在更新后核对实际版本。
 
 `online_targets` 留空会部署所有已配置的服务器，也可以填其中的 MagicDNS 名称，
 多个名称用逗号分隔。填 `[]` 跳过部署。Deploy 不再构建分支或任意标签。
@@ -42,8 +46,9 @@ git push --atomic origin master refs/tags/v0.3.5
 | `TS_OAUTH_CLIENT_ID` | Tailscale 联合 OIDC 身份的 Client ID |
 | `TS_AUDIENCE` | 同一身份的 Audience |
 
-每台目标机需要预先在 `/data/gotun/update.sh` 保存一份仓库的
-[`scripts/update.sh`](../scripts/update.sh)，确保该文件及目录仅允许可信管理员修改。
+工作流同步 `master` 中的 [`scripts/update.sh`](../scripts/update.sh) 到
+`/data/gotun/update.sh`，校验 SHA256 后替换，内容不同时将原脚本备份为
+`update.sh.old`。请确保该目录仅允许可信管理员修改。
 目标机须能访问 GitHub Releases，并满足[一键更新](../README.md#一键更新linux--systemd)的依赖要求。
 脚本固定重启 `gotun.service`。
 

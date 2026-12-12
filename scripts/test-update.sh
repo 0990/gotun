@@ -22,7 +22,7 @@ while (( $# )); do
     esac
 done
 if [[ $url == */latest ]]; then
-    printf '%s' 'https://github.com/0990/gotun/releases/tag/v1.2.3'
+    printf '%s' "https://github.com/0990/gotun/releases/tag/$TEST_VERSION"
 elif [[ $SCENARIO == download_failure ]]; then
     exit 22
 else
@@ -61,8 +61,15 @@ MOCK
 printf '#!/usr/bin/env bash\nexit 0\n' > "$test_dir/bin/sleep"
 chmod +x "$test_dir/bin/"*
 
-for SCENARIO in success download_failure bad_checksum invalid_binary wrong_version restart_failure inactive pid_change locked; do
+for SCENARIO in success four_parts latest_changed download_failure bad_checksum invalid_binary wrong_version restart_failure inactive pid_change locked; do
     export SCENARIO
+    export TEST_VERSION=v1.2.3
+    export GOTUN_EXPECTED_TAG=
+    if [[ $SCENARIO == four_parts ]]; then
+        export TEST_VERSION=v26.12.12.2 GOTUN_EXPECTED_TAG=v26.12.12.2
+    elif [[ $SCENARIO == latest_changed ]]; then
+        export GOTUN_EXPECTED_TAG=v1.2.2
+    fi
     CASE_DIR="$test_dir/$SCENARIO"
     export CASE_DIR
     mkdir -p "$CASE_DIR/install"
@@ -70,16 +77,16 @@ for SCENARIO in success download_failure bad_checksum invalid_binary wrong_versi
     cp "$CASE_DIR/original" "$CASE_DIR/install/gotun"
     printf '之前的备份\n' > "$CASE_DIR/install/gotun.old"
     printf '配置内容\n' > "$CASE_DIR/install/app.yaml"
-    archive="gotun-v1.2.3-linux-$(uname -m).tar.gz"
+    archive="gotun-${TEST_VERSION}-linux-$(uname -m).tar.gz"
     case $(uname -m) in
-        x86_64) archive=gotun-v1.2.3-linux-amd64.tar.gz ;;
-        aarch64) archive=gotun-v1.2.3-linux-arm64.tar.gz ;;
-        i?86) archive=gotun-v1.2.3-linux-386.tar.gz ;;
+        x86_64) archive=gotun-${TEST_VERSION}-linux-amd64.tar.gz ;;
+        aarch64) archive=gotun-${TEST_VERSION}-linux-arm64.tar.gz ;;
+        i?86) archive=gotun-${TEST_VERSION}-linux-386.tar.gz ;;
     esac
     case "$SCENARIO" in
         invalid_binary) printf '#!/usr/bin/env bash\nexit 7\n' ;;
         wrong_version) printf '#!/usr/bin/env bash\necho v0.0.0\n' ;;
-        *) printf '#!/usr/bin/env bash\necho v1.2.3\n' ;;
+        *) printf '#!/usr/bin/env bash\necho %s\n' "$TEST_VERSION" ;;
     esac > "$test_dir/assets/gotun"
     tar -czf "$test_dir/assets/$archive" -C "$test_dir/assets" gotun
     (cd "$test_dir/assets" && sha256sum "$archive" > SHA256SUMS)
@@ -95,9 +102,9 @@ for SCENARIO in success download_failure bad_checksum invalid_binary wrong_versi
     if [[ $SCENARIO == locked ]]; then
         exec 8>&-
     fi
-    if [[ $SCENARIO == success ]]; then
+    if [[ $SCENARIO == success || $SCENARIO == four_parts ]]; then
         [[ $status == 0 ]]
-        [[ $(bash "$CASE_DIR/install/gotun" -version) == v1.2.3 ]]
+        [[ $(bash "$CASE_DIR/install/gotun" -version) == "$TEST_VERSION" ]]
         cmp "$CASE_DIR/original" "$CASE_DIR/install/gotun.old"
         [[ $(cat "$CASE_DIR/restarts") == 1 ]]
     else

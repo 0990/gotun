@@ -30,8 +30,8 @@ jobs:
       - name: 验证版本号
         shell: bash
         run: |
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::版本标签格式无效，请使用 v主版本.次版本.补丁版本。"
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::版本标签格式无效，请使用 v 开头的三段或四段版本号。"
             exit 1
           fi
 
@@ -162,3 +162,25 @@ jobs:
           else
             gh release create "$RELEASE_TAG" dist/* --verify-tag --title "$RELEASE_TAG" --generate-notes "${flags[@]}"
           fi
+
+  deploy:
+    name: 触发正式版本部署
+    needs: release
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: 在 master 上启动 Deploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version="${RELEASE_TAG%%+*}"
+          if [[ "$version" == *-* ]]; then
+            echo "预发布版本跳过部署。"
+            exit 0
+          fi
+          gh workflow run deploy.yml --ref master -f expected_tag="$RELEASE_TAG"

@@ -76,7 +76,10 @@ echo "[更新] 正在查询最新正式 Release……"
 latest_url=$(curl "${curl_options[@]}" --head --output /dev/null --write-out '%{url_effective}' "$release_url/latest")
 [[ "$latest_url" == "$release_url/tag/"* ]] || fail "无法解析最新 Release：$latest_url"
 version=${latest_url##*/}
-[[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\+[0-9A-Za-z.-]+)?$ ]] || fail "最新 Release 不是正式版本：$version"
+[[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(\+[0-9A-Za-z.-]+)?$ ]] || fail "最新 Release 不是正式版本：$version"
+if [[ -n ${GOTUN_EXPECTED_TAG:-} && "$version" != "$GOTUN_EXPECTED_TAG" ]]; then
+    fail "最新正式版本 $version 与预期 $GOTUN_EXPECTED_TAG 不一致，停止更新。"
+fi
 archive="gotun-${version}-linux-${arch}.tar.gz"
 download_url="$release_url/download/$version"
 
