@@ -186,7 +186,27 @@ const server = http.createServer(async (req, res) => {
                 });
             }
             if (url.pathname === "/api/relay") return json(res, { code: 200, data: { upstreams: [] } });
-            if (action === "traffic_overview") return json(res, { code: 200, data: { tunnels: {} } });
+            if (action === "traffic_overview") {
+                const samples = (peakDown, peakUp, latestDown = peakDown) =>
+                    Array.from({ length: 30 }, (_, index) => ({
+                        at_ms: overviewStart + (index + 1) * 10000,
+                        download_bps: index === 29 ? latestDown : (index % 3 === 0 ? peakDown : peakDown * 0.25),
+                        upload_bps: peakUp * (index % 2 ? 0.5 : 1),
+                    }));
+                return json(res, {
+                    code: 200,
+                    data: {
+                        since_ms: overviewStart,
+                        until_ms: overviewStart + 300000,
+                        tunnels: {
+                            a: samples(18500, 1200, 18500),
+                            t_idle: samples(1600, 900, 1100),
+                            t_fast: samples(4500000, 1200000, 3200000),
+                            t_burst: samples(20000000, 2500000, 14500000),
+                        },
+                    },
+                });
+            }
             if (action === "quality")
                 return json(res, { code: 200, data: { summary: tunnels[0].quality_summary, details: {} } });
             if (action === "probe_overview") {
@@ -762,6 +782,94 @@ async function main() {
         await modal().locator(".ivu-modal-close").click();
         await page.setViewportSize({ width: 1440, height: 1050 });
         await screenshot("desktop");
+        // 验证多条不同量级隧道下的统一刻度（平方根）、独立刻度切换、峰值排序、量级分层与对比度。
+        const speedRows = [
+            { ...tunnels[0], uuid: "t_idle", name: "speed_idle_udp", input: "udp@0.0.0.0:1080", output: "udp@154.36.173.131:4000" },
+            { ...tunnels[0], uuid: "a", name: "speed_active_tcp" },
+            { ...tunnels[0], uuid: "t_burst", name: "speed_burst_mux", input: "tcp@0.0.0.0:3128", output: "tcp_mux@101.32.190.230:4008" },
+            { ...tunnels[0], uuid: "t_fast", name: "speed_fast_socks", input: "socks5x@0.0.0.0:1073", output: "tcp_mux@154.36.173.131:4001" },
+            { ...tunnels[1], uuid: "t_off", name: "speed_disabled_off" },
+        ];
+        await page.route("**/api/tunnel/list**", route =>
+            route.fulfill({
+                json: {
+                    code: 200,
+                    data: {
+                        version: "ui-test",
+                        list: speedRows,
+                        pagination: { total_nums: speedRows.length, page_size: 20, current_page: 1 },
+                    },
+                },
+            }),
+        );
+        try {
+            await Promise.all([page.waitForResponse("**/api/tunnel/list**"), tunnelRefresh.click()]);
+            await page.locator(".g-desktop-table tbody tr").filter({ hasText: "speed_burst_mux" }).waitFor();
+            const speedHeader = page.locator(".g-desktop-table th.g-tunnel-speed-cell");
+            assert.equal(await speedHeader.getAttribute("aria-sort"), "none");
+            // 默认统一刻度（平方根映射）：四条运行中隧道共用 20 M / 5 M / 0 刻度。
+            const sharedAxes = await page.locator(".g-desktop-table .g-traffic-axis").evaluateAll(els =>
+                els.map(el => [...el.querySelectorAll("span")].map(s => s.textContent)),
+            );
+            assert.deepEqual(sharedAxes, Array(4).fill(["20 M", "5 M", "0"]), "默认统一刻度应共享平方根坐标轴");
+            assert.equal(await page.locator(".g-desktop-table .g-traffic-peak.g-speed-tier-burst").count(), 1);
+            assert.equal(await page.locator(".g-desktop-table .g-traffic-peak.g-speed-tier-fast").count(), 1);
+            assert.equal(await page.locator(".g-desktop-table .g-traffic-peak.g-speed-tier-active").count(), 1);
+            assert.equal(await page.locator(".g-desktop-table .g-traffic-peak.g-speed-tier-idle").count(), 1);
+            // 按网速降序排序：最高峰值置顶，再点击切升序，再点击恢复默认。
+            const rowNames = async () => (await page.locator(".g-desktop-table tbody tr .g-name").allTextContents()).map(s => s.trim());
+            await speedHeader.locator(".g-speed-sort").click();
+            assert.equal(await speedHeader.getAttribute("aria-sort"), "descending");
+            assert.deepEqual(await rowNames(), ["speed_burst_mux", "speed_fast_socks", "speed_active_tcp", "speed_idle_udp"]);
+            await overflow();
+            await readableText();
+            await screenshot("desktop-traffic-unified");
+            // 切换到全部后，停用隧道在升序/降序下都应排在有数据隧道之后。
+            await page.getByRole("button", { name: "全部 5", exact: true }).click();
+            assert.deepEqual(await rowNames(), ["speed_burst_mux", "speed_fast_socks", "speed_active_tcp", "speed_idle_udp", "speed_disabled_off"]);
+            await speedHeader.locator(".g-speed-sort").click();
+            assert.equal(await speedHeader.getAttribute("aria-sort"), "ascending");
+            assert.deepEqual(await rowNames(), ["speed_idle_udp", "speed_active_tcp", "speed_fast_socks", "speed_burst_mux", "speed_disabled_off"]);
+            await speedHeader.locator(".g-speed-sort").click();
+            assert.equal(await speedHeader.getAttribute("aria-sort"), "none");
+            assert.deepEqual(await rowNames(), ["speed_idle_udp", "speed_active_tcp", "speed_burst_mux", "speed_fast_socks", "speed_disabled_off"]);
+            await page.getByRole("button", { name: "运行中 4", exact: true }).click();
+            // 切换独立刻度：每行按各自峰值独立线性缩放，并验证刷新记忆与手机端布局。
+            await speedHeader.getByRole("button", { name: "独立", exact: true }).click();
+            const individualAxes = await page.locator(".g-desktop-table .g-traffic-axis").evaluateAll(els =>
+                els.map(el => [...el.querySelectorAll("span")].map(s => s.textContent)),
+            );
+            assert.deepEqual(individualAxes, [
+                ["2 K", "1 K", "0"],
+                ["20 K", "10 K", "0"],
+                ["20 M", "10 M", "0"],
+                ["5 M", "2.5 M", "0"],
+            ], "独立刻度应各自按线性比例缩放");
+            await page.reload();
+            await page.locator(".g-desktop-table tbody tr").filter({ hasText: "speed_burst_mux" }).waitFor();
+            assert.equal(await speedHeader.getByRole("button", { name: "独立", exact: true }).getAttribute("aria-pressed"), "true");
+            await speedHeader.getByRole("button", { name: "统一", exact: true }).click();
+            await page.setViewportSize({ width: 1280, height: 900 });
+            await overflow();
+            await readableText();
+            await page.setViewportSize({ width: 390, height: 844 });
+            await page.locator(".g-card-speed .g-speed-sort").first().click();
+            assert.deepEqual(
+                (await page.locator(".g-card .g-name").allTextContents()).map(s => s.trim()),
+                ["speed_burst_mux", "speed_fast_socks", "speed_active_tcp", "speed_idle_udp"],
+            );
+            await overflow();
+            await readableText();
+            await screenshot("mobile-traffic-unified");
+            // 恢复默认排序，避免影响后续已有断言。
+            await page.locator(".g-card-speed .g-speed-sort").first().click();
+            await page.locator(".g-card-speed .g-speed-sort").first().click();
+            await page.setViewportSize({ width: 1440, height: 1050 });
+        } finally {
+            await page.unroute("**/api/tunnel/list**");
+            await Promise.all([page.waitForResponse("**/api/tunnel/list**"), tunnelRefresh.click()]);
+            await page.locator(".g-desktop-table tbody tr").filter({ hasText: "goai_tcpmux_pw" }).waitFor();
+        }
         const endpoints = page.locator(".g-tunnel-endpoints code");
         assert.deepEqual(await endpoints.allTextContents(), ["0.0.0.0:1072", "154.36.173.131:4000"]);
         assert.ok(await endpoints.first().evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 12));

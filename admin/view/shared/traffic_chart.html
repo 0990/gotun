@@ -1,16 +1,28 @@
 <template>
-    <div class="g-traffic-chart">
+    <div class="g-traffic-chart" :class="{ 'g-traffic-shared': isSharedScale }">
         <template v-if="ready">
-            <div class="g-traffic-readings" title="最新采样">
-                <span class="g-traffic-download"><span aria-hidden="true">↓</span> 下载 <strong>{{ rate(latest.download_bps) }}</strong></span>
-                <span class="g-traffic-upload"><span aria-hidden="true">↑</span> 上传 <strong>{{ rate(latest.upload_bps) }}</strong></span>
+            <div class="g-traffic-head">
+                <div class="g-traffic-readings" title="最新 10 秒采样">
+                    <span class="g-traffic-download" :class="'g-speed-tier-' + speedTier(latest.download_bps)"
+                        :aria-label="'最新下载 ' + rate(latest.download_bps)">
+                        <span aria-hidden="true">↓</span> <strong>{{ rate(latest.download_bps) }}</strong>
+                    </span>
+                    <span class="g-traffic-upload" :class="'g-speed-tier-' + speedTier(latest.upload_bps)"
+                        :aria-label="'最新上传 ' + rate(latest.upload_bps)">
+                        <span aria-hidden="true">↑</span> <strong>{{ rate(latest.upload_bps) }}</strong>
+                    </span>
+                </div>
+                <span class="g-traffic-peak" :class="'g-speed-tier-' + speedTier(peak)"
+                    :title="'近 5 分钟单向峰值：' + rate(peak)">
+                    峰 <strong>{{ rate(peak) }}</strong>
+                </span>
             </div>
             <div class="g-traffic-grid">
-                <div class="g-traffic-axis" aria-hidden="true">
-                    <span>{{ axisRate(scale) }}</span><span>{{ axisRate(scale / 2) }}</span><span>0</span>
+                <div class="g-traffic-axis" aria-hidden="true" :title="isSharedScale ? '统一刻度（平方根比例）' : '独立线性刻度'">
+                    <span>{{ axisRate(scale) }}</span><span>{{ axisRate(midScale) }}</span><span>0</span>
                 </div>
                 <div ref="plot" class="g-traffic-plot" tabindex="0" role="group"
-                    :aria-label="name + ' 近 5 分钟网速，方向键查看采样点'"
+                    :aria-label="name + ' 近 5 分钟网速，峰值 ' + rate(peak) + '，方向键查看采样点'"
                     @pointermove="pointAt" @pointerleave="leavePlot" @click="selectAtPointer"
                     @focus="focusPlot" @blur="clearSelection"
                     @keydown.left.prevent="moveSample(-1)" @keydown.right.prevent="moveSample(1)"
@@ -46,8 +58,22 @@ function unitIndex(value) {
     return value >= 1 ? Math.min(rateUnits.length - 1, Math.floor(Math.log10(value) / 3)) : 0;
 }
 
+function niceTrafficScale(peak) {
+    if (!peak || peak <= 0) return 1000;
+    const step = Math.pow(10, Math.floor(Math.log10(peak)));
+    return [1, 2, 2.5, 5, 10].find(value => value * step >= peak) * step;
+}
+
 module.exports = {
-    props: { name: String, disabled: Boolean, overview: Object, samples: Array, unavailable: Boolean },
+    props: {
+        name: String,
+        disabled: Boolean,
+        overview: Object,
+        samples: Array,
+        unavailable: Boolean,
+        sharedScale: { type: Number, default: 0 },
+        scaleMode: { type: String, default: "individual" },
+    },
     data() {
         return { selectedAt: null, keyboard: false };
     },
@@ -63,11 +89,20 @@ module.exports = {
             if (this.unavailable) return "网速暂不可用";
             return this.overview ? "等待网速采样" : "正在读取网速…";
         },
+        peak() {
+            if (!this.ready) return 0;
+            return Math.max(0, ...this.samples.map(sample => Math.max(sample.upload_bps, sample.download_bps)));
+        },
+        isSharedScale() {
+            return this.scaleMode === "shared" && this.sharedScale > 0;
+        },
         scale() {
-            const peak = Math.max(...this.samples.map(sample => Math.max(sample.upload_bps, sample.download_bps)));
-            if (peak === 0) return 1000;
-            const step = Math.pow(10, Math.floor(Math.log10(peak)));
-            return [1, 2, 2.5, 5, 10].find(value => value * step >= peak) * step;
+            if (this.isSharedScale) return this.sharedScale;
+            return niceTrafficScale(this.peak);
+        },
+        midScale() {
+            // 统一刻度采用平方根映射，中位线对应 scale / 4；独立刻度采用线性映射，中位线对应 scale / 2。
+            return this.isSharedScale ? this.scale / 4 : this.scale / 2;
         },
         activeIndex() {
             return this.ready ? this.samples.findIndex(sample => sample.at_ms === this.selectedAt) : -1;
@@ -86,6 +121,9 @@ module.exports = {
             this.$nextTick(this.observePlot);
         },
         overview() { this.$nextTick(this.drawChart); },
+        samples() { this.$nextTick(this.drawChart); },
+        scale() { this.$nextTick(this.drawChart); },
+        isSharedScale() { this.$nextTick(this.drawChart); },
         selectedAt() { this.$nextTick(this.drawChart); },
     },
     mounted() {
@@ -96,12 +134,24 @@ module.exports = {
         this.resizeObserver.disconnect();
     },
     methods: {
+        speedTier(bps) {
+            if (bps >= 10000000) return "burst";
+            if (bps >= 1000000) return "fast";
+            if (bps >= 10000) return "active";
+            return "idle";
+        },
+        valueRatio(speed) {
+            if (!this.scale || speed <= 0) return 0;
+            const linear = Math.min(1, speed / this.scale);
+            return this.isSharedScale ? Math.sqrt(linear) : linear;
+        },
         rate(value) {
             const unit = unitIndex(value);
             return rateFormat.format(value / Math.pow(1000, unit)) + " " + rateUnits[unit];
         },
         axisRate(value) {
-            const unit = unitIndex(this.scale);
+            if (value <= 0) return "0";
+            const unit = unitIndex(value);
             const number = rateFormat.format(value / Math.pow(1000, unit));
             return unit ? number + " " + rateUnits[unit][0] : number;
         },
@@ -133,10 +183,10 @@ module.exports = {
             const left = plotInset;
             const right = width - plotInset;
             const x = at => left + this.timePosition(at) * (right - left);
-            const y = speed => bottom - speed / this.scale * (bottom - top);
+            const y = speed => bottom - this.valueRatio(speed) * (bottom - top);
             ctx.beginPath();
             for (const fraction of [0, .5, 1]) {
-                const gridY = y(this.scale * fraction);
+                const gridY = bottom - fraction * (bottom - top);
                 const gridX = left + (right - left) * fraction;
                 ctx.moveTo(left, gridY);
                 ctx.lineTo(right, gridY);
