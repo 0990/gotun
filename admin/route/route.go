@@ -76,6 +76,7 @@ func Register(assets embed.FS, listen string, mgr *tun.Manager, svcMgr *service.
 	protected("/api/tunnel/list", tunnel.List(mgr, version))
 	protected("/api/tunnel/delete", tunnel.Delete(mgr))
 	protected("/api/tunnel/set_disabled", tunnel.SetDisabled(mgr))
+	protected("POST /api/tunnel/set_tags", tunnel.SetTags(mgr))
 	protected("/api/tunnel/create", tunnel.Create(mgr))
 	protected("/api/tunnel/edit", tunnel.Edit(mgr))
 	protected("/api/tunnel/import", tunnel.Import(mgr))

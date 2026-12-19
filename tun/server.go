@@ -21,7 +21,7 @@ type Server struct {
 // 普通隧道与 frpc 共用出口、质量探测与带宽测试的生命周期。
 type outputService struct {
 	trafficHistory
-	cfg          Config
+	serviceConfig
 	output       output
 	cryptoHelper *CryptoHelper
 	probeRunner  *FrameProbeRunner
@@ -57,7 +57,7 @@ func NewServer(cfg Config) (*Server, error) {
 
 func newOutputService(cfg Config, out output, c *CryptoHelper) outputService {
 	return outputService{
-		cfg: cfg, output: out, cryptoHelper: c,
+		serviceConfig: serviceConfig{cfg: cfg}, output: out, cryptoHelper: c,
 		bandwidth: NewBandwidthTracker(out.FrameHeaderEnabled()),
 	}
 }
@@ -108,10 +108,6 @@ func (s *outputService) closeOutput() {
 		s.probeChannel.Close()
 	}
 	s.output.Close()
-}
-
-func (s *outputService) Cfg() Config {
-	return s.cfg
 }
 
 func (s *outputService) handleInputStream(src core.IStream) {

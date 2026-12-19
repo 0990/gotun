@@ -13,6 +13,7 @@ const tunnels = [
     {
         uuid: "a",
         name: "goai_tcpmux_pw",
+        tags: ["香港", "生产"],
         probe: { enabled: true, target: "127.0.0.1:9092" },
         disabled: false,
         status: "running",
@@ -29,6 +30,7 @@ const tunnels = [
     {
         uuid: "b",
         name: "备用线路与很长的名称_for_mobile_ipv6_layout",
+        tags: ["香港", "备用"],
         disabled: true,
         status: "disabled",
         input: "tcp@[2001:db8:1234:5678:abcd:1234:5678:abcd]:1080",
@@ -287,6 +289,10 @@ const server = http.createServer(async (req, res) => {
             if (action === "bandwidth")
                 return json(res, { code: 200, data: { summary: { status: "ok", mbps: 50 } } });
             writes.push({ kind, action, payload, url: url.toString() });
+            if (action === "set_tags") {
+                if (failSave) return json(res, { code: 500, msg: "保存标签失败测试" });
+                records[kind].find(r => r.uuid === payload.uuid).tags = payload.tags;
+            }
             if (action === "set_disabled") {
                 if (failToggle) return json(res, { code: 500, msg: "启停失败测试" });
                 const name = url.searchParams.get("name") || payload.name;
@@ -322,7 +328,7 @@ const server = http.createServer(async (req, res) => {
             const component = url.searchParams.get("path");
             assert.match(
                 component,
-                /^\/(layout\/default|shared\/(probe_history|probe_overview|traffic_chart|route_advice|tunnel_form)|tunnel\/(list|create|edit)|route_input\/list|service\/list)$/,
+                /^\/(layout\/default|shared\/(probe_history|probe_overview|traffic_chart|route_advice|tunnel_form|tunnel_tags)|tunnel\/(list|create|edit)|route_input\/list|service\/list)$/,
             );
             file = path.join(root, "admin/view", component + ".html");
         } else if (url.pathname === "/login") file = path.join(root, "admin/view/login.html");
@@ -579,9 +585,46 @@ async function main() {
         await page.locator(".g-desktop-table tbody tr").first().waitFor();
         const runningFilter = page.getByRole("button", { name: "运行中 1", exact: true });
         assert.equal(await runningFilter.getAttribute("aria-pressed"), "true");
-        assert.ok((await page.locator(".g-desktop-table tbody tr").first().boundingBox()).y < 180, "桌面首条隧道应出现在顶部 180px 内");
+        const tagBar = page.locator(".g-tag-bar");
+        assert.ok((await tagBar.boundingBox()).height < 65, "桌面标签栏应保持单行");
+        assert.ok((await page.locator(".g-desktop-table tbody tr").first().boundingBox()).y < 245, "桌面首条隧道应紧跟标签栏");
         assert.equal(await page.getByRole("button", { name: "退出登录", exact: true }).count(), 1);
         assert.equal(await page.locator(".g-desktop-table tbody tr").count(), 1, "隧道管理默认仅显示运行中");
+        const desktopRows = page.locator(".g-tunnel-table tbody tr");
+        const tagFilter = name => tagBar.locator(".g-tag-filter").filter({ hasText: name });
+        await page.getByRole("button", { name: "全部 3", exact: true }).click();
+        await tagFilter("生产").click();
+        assert.equal(await desktopRows.count(), 1);
+        await tagFilter("香港").click();
+        assert.equal(await desktopRows.count(), 2, "多选命中任一标签且不重复");
+        await screenshot("desktop-tags");
+        await page.getByRole("searchbox").fill("quic");
+        assert.equal(await desktopRows.count(), 1);
+        await runningFilter.click();
+        assert.equal(await desktopRows.count(), 0);
+        await page.getByRole("searchbox").fill("");
+        assert.equal(await desktopRows.count(), 1);
+        await tagBar.getByText("清空筛选").click();
+        await page.getByRole("button", { name: "全部 3", exact: true }).click();
+        await tagFilter("无标签").click();
+        assert.equal(await desktopRows.count(), 1);
+        await desktopRows.getByText("添加标签").click();
+        const tagEditor = page.locator(".g-tunnel-table .g-tag-editor");
+        await tagEditor.getByText("香港", { exact: true }).click();
+        const tagQuery = tagEditor.getByRole("searchbox");
+        await tagQuery.fill(" 测试 ");
+        await tagQuery.press("Enter");
+        await screenshot("desktop-tag-editor");
+        failSave = true;
+        await tagEditor.getByText("保存", { exact: true }).click();
+        await tagEditor.getByText("保存标签失败测试").waitFor();
+        failSave = false;
+        await tagEditor.getByText("保存", { exact: true }).click();
+        await tagFilter("测试").waitFor();
+        assert.equal(await desktopRows.count(), 0, "保存后更新无标签筛选结果");
+        assert.deepEqual(writes.at(-1).payload, { name: "failed_tunnel", uuid: "c", tags: ["香港", "测试"] });
+        await tagBar.getByText("清空筛选").click();
+        await runningFilter.click();
         assert.equal(await page.getByRole("columnheader", { name: "延迟 / 丢包" }).count(), 0);
         assert.equal(await page.getByRole("columnheader", { name: "探测状态" }).count(), 1);
         const overview = page.locator(".g-desktop-table .g-probe-overview");
@@ -687,7 +730,9 @@ async function main() {
         await modal().getByText("56 次探测", { exact: true }).waitFor();
         await screenshot("desktop-history-timeline");
         await page.setViewportSize({ width: 390, height: 844 });
-        assert.ok((await page.locator(".g-card").first().boundingBox()).y < 250, "增加延迟滑块后手机首条隧道应出现在顶部 250px 内");
+        const mobileTagHeight = (await tagBar.boundingBox()).height;
+        assert.ok(mobileTagHeight < 75, "手机标签栏应保持单行滚动");
+        assert.ok((await page.locator(".g-card").first().boundingBox()).y - mobileTagHeight < 260, "除标签栏和间距外，保持手机首条隧道位置");
         await overflow();
         await screenshot("mobile-history-timeline");
         await page.setViewportSize({ width: 1440, height: 1050 });
@@ -902,6 +947,11 @@ async function main() {
         assert.equal(await cardProbes.locator(".g-probe-strip:visible").count(), 3);
         assert.equal(await cardProbes.locator(".g-probe-ticks:visible").count(), 1);
         await screenshot("mobile");
+        const mobileEditor = page.locator(".g-card .g-tag-editor");
+        await page.locator(".g-card .g-tag-add").first().click();
+        await mobileEditor.getByText("生产", { exact: true }).click();
+        await mobileEditor.getByText("取消", { exact: true }).click();
+        assert.equal(await page.locator(".g-card .g-tag-label").count(), 2, "取消应丢弃修改");
         await slider.press("Home");
         assert.ok((await fill(cardProbes.locator(".g-probe-frame"))).includes("--g-probe-high"));
         await page.getByRole("button", { name: "重置", exact: true }).click();
@@ -974,6 +1024,7 @@ async function main() {
         await page.locator(".g-card").getByText("edited_tunnel-copy", { exact: true }).waitFor();
         const clone = writes.filter((w) => w.kind === "tunnel" && w.action === "import").at(-1).payload;
         assert.equal(clone.disabled, true);
+        assert.deepEqual(clone.tags, ["香港", "生产"]);
         assert.equal(clone.input, tunnels.find((t) => t.name === "edited_tunnel").input);
         assert.notEqual(clone.uuid, tunnels.find((t) => t.name === "edited_tunnel").uuid);
         await page.locator("#input").setInputFiles({

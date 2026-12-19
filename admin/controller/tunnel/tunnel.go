@@ -122,6 +122,20 @@ func Delete(mgr *tun.Manager) func(http.ResponseWriter, *http.Request) {
 	return save(func(cfg tun.Config) error { return mgr.RemoveService(cfg.Name) })
 }
 
+func SetTags(mgr *tun.Manager) http.HandlerFunc {
+	type request struct {
+		Name string   `json:"name"`
+		UUID string   `json:"uuid"`
+		Tags []string `json:"tags"`
+	}
+	return response.Change(func(data request) error {
+		if data.Tags == nil {
+			return errors.New("请提供标签列表，清空时传入空数组")
+		}
+		return mgr.SetServiceTags(data.Name, data.UUID, data.Tags)
+	})
+}
+
 func SetDisabled(mgr *tun.Manager) func(http.ResponseWriter, *http.Request) {
 	return response.JSON(func(r *http.Request) (response.Ret, error) {
 		payload, err := response.Body[response.Toggle](r)
@@ -144,6 +158,7 @@ func Model2Config(ls *model.Tunnel) (*tun.Config, error) {
 		Probe:         ls.Probe,
 		UUID:          ls.UUID,
 		Name:          ls.Name,
+		Tags:          ls.Tags,
 		Disabled:      ls.Disabled,
 		Input:         ls.Input,
 		Output:        ls.Output,
@@ -164,6 +179,7 @@ func Config2Model(ls tun.Config) model.Tunnel {
 		Probe:         ls.Probe,
 		UUID:          ls.UUID,
 		Name:          ls.Name,
+		Tags:          ls.Tags,
 		Disabled:      ls.Disabled,
 		Input:         ls.Input,
 		Output:        ls.Output,

@@ -11,7 +11,7 @@ import (
 
 type Frps struct {
 	trafficHistory
-	cfg          Config
+	serviceConfig
 	input        input
 	worker       input
 	cryptoHelper *CryptoHelper
@@ -37,11 +37,11 @@ func NewFrps(cfg Config) (*Frps, error) {
 	}
 
 	s := &Frps{
-		cfg:          cfg,
-		input:        input,
-		worker:       worker,
-		cryptoHelper: c,
-		ctlMgr:       newFrpsControllerManager(),
+		serviceConfig: serviceConfig{cfg: cfg},
+		input:         input,
+		worker:        worker,
+		cryptoHelper:  c,
+		ctlMgr:        newFrpsControllerManager(),
 	}
 	s.SetStatus("init")
 	return s, nil
@@ -59,10 +59,6 @@ func (s *Frps) Run() error {
 	s.worker.SetOnNewStream(s.HandlerWorkerStream)
 	s.SetStatus("running")
 	return nil
-}
-
-func (s *Frps) Cfg() Config {
-	return s.cfg
 }
 
 func (s *Frps) HandlerWorkerStream(src core.IStream) {

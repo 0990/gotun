@@ -12,6 +12,7 @@ type Config struct {
 	Probe    LinkConfig `json:"probe,omitzero"`
 	UUID     string     `json:"uuid"`
 	Name     string     `json:"name"`
+	Tags     []string   `json:"tags,omitempty"`
 	Disabled bool       `json:"disabled"`
 	Mode     string     `json:"mode"` //工作模式 nil|frpc|frps frpc模式下 Input为worker,配置是输出模式;frps模式下 output为worker,配置是输入模式
 

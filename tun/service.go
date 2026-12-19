@@ -1,6 +1,10 @@
 package tun
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+	"sync"
+)
 
 type Service interface {
 	Run() error
@@ -27,13 +31,33 @@ func NewService(cfg Config) (Service, error) {
 	}
 }
 
-type disabledService struct {
+// 运行期间仅标签可原地修改。读取配置时复制标签，避免调用方修改共享切片。
+type serviceConfig struct {
+	mu  sync.RWMutex
 	cfg Config
+}
+
+func (s *serviceConfig) Cfg() Config {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	cfg := s.cfg
+	cfg.Tags = slices.Clone(cfg.Tags)
+	return cfg
+}
+
+func (s *serviceConfig) setTags(tags []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg.Tags = tags
+}
+
+type disabledService struct {
+	serviceConfig
 }
 
 func NewDisabledService(cfg Config) Service {
 	cfg.Disabled = true
-	return &disabledService{cfg: cfg}
+	return &disabledService{serviceConfig{cfg: cfg}}
 }
 
 func (s *disabledService) Run() error {
@@ -42,10 +66,6 @@ func (s *disabledService) Run() error {
 
 func (s *disabledService) Close() error {
 	return nil
-}
-
-func (s *disabledService) Cfg() Config {
-	return s.cfg
 }
 
 func (s *disabledService) Status() string {

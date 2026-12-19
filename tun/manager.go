@@ -3,6 +3,8 @@ package tun
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -82,13 +84,13 @@ func (m *Manager) GetService(name string) (Service, bool) {
 }
 
 func (m *Manager) RemoveService(name string) error {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+
 	err := tunnelFiles.Delete(m.tunDir, name)
 	if err != nil {
 		return err
 	}
-
-	m.lock.Lock()
-	defer m.lock.Unlock()
 
 	s, ok := m.services[name]
 	if !ok {
@@ -158,6 +160,10 @@ func (m *Manager) ReplaceServiceByUUID(config Config) error {
 	}
 
 	oldCfg := oldService.Cfg()
+	// 旧客户端和普通配置表单未提交标签时，保留最新绑定。
+	if config.Tags == nil {
+		config.Tags = oldCfg.Tags
+	}
 	config = normalizeConfig(config)
 	config.UUID = oldCfg.UUID
 	config.CreatedAt = oldCfg.CreatedAt
@@ -190,6 +196,32 @@ func (m *Manager) replaceServiceLocked(oldName string, oldService Service, oldCf
 
 	delete(m.services, oldName)
 	m.services[config.Name] = newService
+	return nil
+}
+
+// SetServiceTags 仅更新标签，保留当前连接、探测和流量统计。
+func (m *Manager) SetServiceTags(name, uuid string, tags []string) error {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+
+	svc, ok := m.services[name]
+	if !ok || svc.Cfg().UUID != uuid {
+		return errors.New("隧道已变更，请刷新列表")
+	}
+	target, ok := svc.(interface{ setTags([]string) })
+	if !ok {
+		return errors.New("该服务不支持标签")
+	}
+	old := svc.Cfg()
+	cfg := old
+	cfg.Tags = normalizeTags(tags)
+	if slices.Equal(cfg.Tags, old.Tags) {
+		return nil
+	}
+	if err := tunnelFiles.Replace(m.tunDir, old, cfg); err != nil {
+		return err
+	}
+	target.setTags(cfg.Tags)
 	return nil
 }
 
@@ -294,6 +326,7 @@ func runPreparedService(s Service) error {
 }
 
 func normalizeConfig(config Config) Config {
+	config.Tags = normalizeTags(config.Tags)
 	if config.CreatedAt.IsZero() {
 		config.CreatedAt = time.Now()
 	}
@@ -301,6 +334,19 @@ func normalizeConfig(config Config) Config {
 		config.UUID = util.NewUUID()
 	}
 	return config
+}
+
+func normalizeTags(tags []string) []string {
+	var result []string
+	seen := make(map[string]bool, len(tags))
+	for _, tag := range tags {
+		tag = strings.TrimSpace(tag)
+		if tag != "" && !seen[tag] {
+			result = append(result, tag)
+			seen[tag] = true
+		}
+	}
+	return result
 }
 
 // ---------------- 智能路由入口管理 ----------------

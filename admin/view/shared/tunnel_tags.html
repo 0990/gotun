@@ -1,0 +1,161 @@
+<template>
+    <div class="g-tunnel-tags">
+        <span v-for="tag in row.tags" :key="tag" class="g-tag-label" :class="color(tag)">{{ tag }}</span>
+        <button class="g-tag-add" type="button" title="编辑标签" :aria-label="row.name + ' 编辑标签'"
+            aria-haspopup="dialog" @click="open">
+            <g-icon name="plus"></g-icon>{{ row.tags.length ? '' : '添加标签' }}
+        </button>
+        <dialog v-if="editing" ref="editor" class="g-tag-editor" :aria-label="row.name + ' 编辑标签'"
+            @click.self="close" @cancel.prevent="close">
+            <div class="g-tag-body">
+                <header>
+                    <strong>编辑标签</strong>
+                    <button type="button" aria-label="关闭" :disabled="saving" @click="close"><g-icon name="close"></g-icon></button>
+                </header>
+                <input v-model="query" type="search" class="ivu-input" placeholder="搜索或新建标签"
+                    aria-label="搜索或新建标签" autofocus :disabled="saving" @keydown.enter.prevent="create">
+                <div class="g-tag-options">
+                    <label v-for="tag in matches" :key="tag">
+                        <input type="checkbox" v-model="draft" :value="tag" :disabled="saving">
+                        <span class="g-tag-label" :class="color(tag)">{{ tag }}</span>
+                    </label>
+                    <button v-if="canCreate" type="button" class="g-btn-link" :disabled="saving" @click="create">
+                        ＋ 新建「{{ query.trim() }}」
+                    </button>
+                    <div v-else-if="!matches.length" class="g-subtext">输入名称即可新建标签</div>
+                </div>
+                <div v-if="error" class="g-danger" role="alert">{{ error }}</div>
+                <footer>
+                    <span>已选 {{ draft.length }} 个标签</span>
+                    <button type="button" class="g-btn" :disabled="saving" @click="close">取消</button>
+                    <button type="button" class="g-btn primary" :disabled="saving" @click="save">保存</button>
+                </footer>
+            </div>
+        </dialog>
+    </div>
+</template>
+<script>
+module.exports = {
+    mixins: [window.GotunUI.base],
+    props: ["row", "options", "color"],
+    data() {
+        return { editing: false, query: "", draft: [], saving: false, error: "" };
+    },
+    computed: {
+        matches() {
+            const query = this.query.trim().toLowerCase();
+            return Array.from(new Set(this.options.concat(this.draft)))
+                .filter(tag => tag.toLowerCase().includes(query));
+        },
+        canCreate() {
+            const name = this.query.trim();
+            return name && !this.matches.includes(name);
+        },
+    },
+    methods: {
+        open(event) {
+            const anchor = event.currentTarget.getBoundingClientRect();
+            this.draft = this.row.tags.slice();
+            this.query = this.error = "";
+            this.editing = true;
+            this.$nextTick(() => {
+                const editor = this.$refs.editor;
+                editor.showModal();
+                if (window.innerWidth >= 900) {
+                    editor.style.margin = "0";
+                    editor.style.left = Math.min(anchor.right + 10, innerWidth - editor.offsetWidth - 12) + "px";
+                    editor.style.top = Math.max(12, Math.min(anchor.top - 12, innerHeight - 400)) + "px";
+                }
+            });
+        },
+        close() {
+            if (this.saving) return;
+            this.$refs.editor.close();
+            this.editing = false;
+        },
+        create(event) {
+            if (event.isComposing || !this.canCreate) return;
+            this.draft.push(this.query.trim());
+            this.query = "";
+        },
+        async save() {
+            if (this.saving) return;
+            this.saving = true;
+            this.error = "";
+            try {
+                const { name, uuid } = this.row;
+                const { data } = await this.axios.post("/api/tunnel/set_tags", { name, uuid, tags: this.draft });
+                if (data.code !== 200) throw new Error(data.msg || "保存标签失败");
+            } catch (error) {
+                this.error = error.message || "保存标签失败，请重试";
+                return;
+            } finally {
+                this.saving = false;
+            }
+            this.close();
+            this.$emit("saved");
+        },
+    },
+};
+</script>
+<style>
+.g-tunnel-tags { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 7px; }
+.g-tag-label, .g-tag-add {
+    display: inline-flex;
+    align-items: center;
+    min-height: 22px;
+    border-radius: 5px;
+    font-size: 12px;
+    line-height: 18px;
+}
+.g-tag-label {
+    padding: 1px 8px;
+    color: var(--tag-fg);
+    background: var(--tag-bg);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+}
+.g-tag-add {
+    gap: 3px;
+    padding: 0 5px;
+    border: 1px dashed #bbcfc5;
+    background: white;
+    color: #50695e;
+}
+.g-tag-add .g-icon { width: 14px; height: 14px; stroke-width: 2; }
+.g-tag-add:hover, .g-tag-add:focus { border-color: var(--g-green); background: var(--g-pale); color: var(--g-green); }
+.g-tag-editor {
+    position: fixed;
+    padding: 0;
+    width: min(292px, calc(100vw - 24px));
+    max-height: calc(100dvh - 24px);
+    margin: auto;
+    border: 1px solid #d8e1dd;
+    border-radius: 11px;
+    color: var(--g-ink);
+    box-shadow: 0 7px 30px #233c3020, 0 2px 5px #233c3008;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+.g-tag-editor::backdrop { background: transparent; }
+.g-tag-body { padding: 14px; }
+.g-tag-body header, .g-tag-body footer { display: flex; align-items: center; gap: 8px; }
+.g-tag-body header { justify-content: space-between; margin-bottom: 10px; font-size: 15px; }
+.g-tag-body header button { background: none; border: 0; color: var(--g-muted); }
+.g-tag-body .ivu-input:focus { border-color: var(--g-green); box-shadow: 0 0 0 2px var(--g-pale); }
+.g-tag-options { margin: 9px -4px; max-height: 210px; overflow: auto; }
+.g-tag-options label, .g-tag-options .g-btn-link, .g-tag-options .g-subtext {
+    display: flex; align-items: center; gap: 10px; padding: 6px 7px; border-radius: 5px;
+}
+.g-tag-options label { cursor: pointer; }
+.g-tag-options label:hover { background: #f4f7f6; }
+.g-tag-options input { accent-color: var(--g-green); width: 15px; height: 15px; flex-shrink: 0; }
+.g-tag-body footer { border-top: 1px solid var(--g-line); padding-top: 12px; }
+.g-tag-body footer span { margin-right: auto; color: var(--g-muted); font-size: 12px; }
+.g-tag-body .g-btn { min-height: 31px; font-size: 13px; padding: 4px 14px; }
+@media (max-width: 900px) {
+    .g-tag-editor::backdrop { background: #142d2433; }
+    .g-tag-add, .g-tag-body .g-btn { min-height: 36px; min-width: 36px; justify-content: center; }
+    .g-tag-options label { padding-block: 9px; }
+}
+</style>

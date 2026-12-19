@@ -259,7 +259,7 @@ func scoreServer(name string, now time.Time, poor bool) *Server {
 		}
 		tr.Add(p)
 	}
-	s := &Server{outputService: outputService{cfg: Config{Name: name}}, links: &linkMonitor{series: map[string]*linkprobe.Tracker{"echo": tr}}}
+	s := &Server{outputService: outputService{serviceConfig: serviceConfig{cfg: Config{Name: name}}}, links: &linkMonitor{series: map[string]*linkprobe.Tracker{"echo": tr}}}
 	s.SetStatus("running")
 	return s
 }

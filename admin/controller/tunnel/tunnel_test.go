@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -91,6 +92,80 @@ func TestEditReturnsErrorAndKeepsExistingTunnel(t *testing.T) {
 	}
 	if currentSvc.Cfg().Input != originalSvc.Cfg().Input {
 		t.Fatal("original config should remain after edit failure")
+	}
+}
+
+func TestSetTagsKeepsServiceAndPersists(t *testing.T) {
+	dir := t.TempDir()
+	mgr := tun.NewManager(dir)
+	cfg := model.Tunnel{Name: "tags", UUID: "id", Input: "tcp@127.0.0.1:0", Output: "tcp@127.0.0.1:1"}
+	if ret := invokeTunnelHandler(t, Create(mgr), cfg); ret.Code != 200 {
+		t.Fatal(ret.Msg)
+	}
+	defer closeControllerService(t, mgr, cfg.Name)
+	before, _ := mgr.GetService(cfg.Name)
+	handler := SetTags(mgr)
+	for _, payload := range []map[string]any{
+		{"uuid": "id", "name": cfg.Name},
+		{"uuid": "旧隧道", "name": cfg.Name, "tags": []string{"错误"}},
+	} {
+		if ret := invokeRawTunnelHandler(t, handler, payload); ret.Code == 200 {
+			t.Fatal("缺少标签或隧道已被替换时应拒绝更新")
+		}
+	}
+	cfg.Tags = []string{" 香港 ", "生产", "香港", " "}
+	if ret := invokeTunnelHandler(t, handler, cfg); ret.Code != 200 {
+		t.Fatal(ret.Msg)
+	}
+	want := []string{"香港", "生产"}
+	after, _ := mgr.GetService(cfg.Name)
+	if after != before || !slices.Equal(Config2Model(after.Cfg()).Tags, want) {
+		t.Fatal("保存标签应保留运行实例并去重")
+	}
+	after.Cfg().Tags[0] = "外部修改"
+	if !slices.Equal(after.Cfg().Tags, want) {
+		t.Fatal("读取配置不应暴露共享切片")
+	}
+	// 旧版编辑表单没有 tags，停用后重载时仍应保留。
+	cfg.Tags, cfg.Disabled = nil, true
+	if ret := invokeTunnelHandler(t, Edit(mgr), cfg); ret.Code != 200 {
+		t.Fatal(ret.Msg)
+	}
+	reloaded := tun.NewManager(dir)
+	if err := reloaded.Run(); err != nil {
+		t.Fatal(err)
+	}
+	svc, ok := reloaded.GetService(cfg.Name)
+	if !ok || !slices.Equal(svc.Cfg().Tags, want) {
+		t.Fatal("重载后标签丢失")
+	}
+	payload := map[string]any{"uuid": cfg.UUID, "name": cfg.Name, "tags": []string{}}
+	if ret := invokeRawTunnelHandler(t, SetTags(reloaded), payload); ret.Code != 200 || len(svc.Cfg().Tags) != 0 {
+		t.Fatal("空数组应清除停用隧道的标签")
+	}
+}
+
+func TestSetTagsWriteFailure(t *testing.T) {
+	dir := t.TempDir()
+	mgr := tun.NewManager(dir)
+	cfg := model.Tunnel{Name: "test", UUID: "id", Disabled: true, Tags: []string{"原标签"}}
+	if ret := invokeTunnelHandler(t, Import(mgr), cfg); ret.Code != 200 {
+		t.Fatal(ret.Msg)
+	}
+	stage := filepath.Join(dir, ".staging")
+	if err := os.Remove(stage); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stage, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Tags = []string{"新标签"}
+	if ret := invokeTunnelHandler(t, SetTags(mgr), cfg); ret.Code == 200 {
+		t.Fatal("写入失败应返回错误")
+	}
+	svc, _ := mgr.GetService(cfg.Name)
+	if !slices.Equal(svc.Cfg().Tags, []string{"原标签"}) {
+		t.Fatal("写入失败不应改变内存中的标签")
 	}
 }
 

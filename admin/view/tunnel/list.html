@@ -1,4 +1,64 @@
 <style>
+.g-tag-bar, .g-tag-color-0 { --tag-fg: #087453; --tag-bg: #e0f5eb; --tag-accent: #32a47b; }
+.g-tag-color-1 { --tag-fg: #6b46b3; --tag-bg: #f0ebfc; --tag-accent: #9475d4; }
+.g-tag-color-2 { --tag-fg: #a04762; --tag-bg: #fbeaf0; --tag-accent: #d57992; }
+.g-tag-color-3 { --tag-fg: #8a5709; --tag-bg: #fff2d9; --tag-accent: #d69c37; }
+.g-tag-color-4 { --tag-fg: #295ea8; --tag-bg: #e9f2ff; --tag-accent: #578ee0; }
+.g-tag-color-5 { --tag-fg: #126b7a; --tag-bg: #e1f4f7; --tag-accent: #40a1af; }
+.g-tag-bar, .g-tag-bar strong, .g-tag-filters, .g-tag-filter, .g-tag-result {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+.g-tag-bar {
+    gap: 12px 16px;
+    flex-wrap: wrap;
+    padding: 13px 20px;
+    border-bottom: 1px solid var(--g-line);
+    font-size: 13px;
+}
+.g-tag-bar strong { color: #334155; font-size: 14px; }
+.g-tag-bar strong .g-icon { width: 17px; height: 17px; }
+.g-tag-filters { gap: 8px; flex-wrap: wrap; min-width: 0; }
+.g-tag-filter {
+    background: white;
+    border: 1px solid var(--g-line);
+    border-radius: 7px;
+    padding: 3px 12px;
+    min-height: 31px;
+    color: var(--g-muted);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+}
+.g-tag-filter small { font-size: 12px; font-variant-numeric: tabular-nums; }
+.g-tag-filter[aria-pressed="true"] {
+    background: var(--tag-bg);
+    border-color: var(--tag-accent);
+    color: var(--tag-fg);
+    font-weight: 600;
+}
+.g-tag-filter .g-icon { width: 14px; height: 14px; stroke-width: 2.4; }
+.g-tag-filter:hover { border-color: var(--tag-accent); }
+.g-tag-filter i { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: var(--tag-accent); }
+.g-tag-result { gap: 14px; margin-left: auto; color: var(--g-secondary); }
+.g-tag-result b { color: var(--g-ink); }
+.g-tag-result .g-btn-link { min-height: 30px; padding: 0; }
+.g-tag-bar + .g-tunnel-table th { border-radius: 0 !important; }
+.g-tunnel-table .g-name-cell { align-items: flex-start; }
+.g-tunnel-table .g-record-icon { margin-top: 4px; }
+@media (max-width: 1279px) {
+    .g-tag-bar { padding: 10px 12px; margin-bottom: 10px; background: white; border: 1px solid var(--g-line); border-radius: 10px; }
+    .g-tag-filter { padding-inline: 9px; }
+}
+@media (max-width: 900px) {
+    .g-tag-bar { gap: 4px 7px; padding: 6px 8px; margin-bottom: 8px; }
+    .g-tag-bar strong { font-size: 0; gap: 0; }
+    .g-tag-filters { flex: 1; gap: 6px; overflow-x: auto; flex-wrap: nowrap; padding: 2px; }
+    .g-tag-filter { min-height: 35px; flex-shrink: 0; max-width: 100%; padding-inline: 7px; }
+    .g-tag-result { flex-basis: 100%; justify-content: space-between; font-size: 12px; }
+    .g-tag-result:not(.active) { display: none; }
+}
+
 /* 检测结果飘窗内容包含换行符，按原样换行展示 */
 .ivu-notice-desc {
     white-space: pre-wrap;
@@ -108,6 +168,25 @@
             </button>
         </g-list-toolbar>
         <section class="g-panel" aria-label="隧道列表">
+            <div v-if="main_data.length && !listError" class="g-tag-bar">
+                <strong><g-icon name="tag"></g-icon>标签筛选</strong>
+                <div class="g-tag-filters" role="group" aria-label="标签筛选">
+                    <button class="g-tag-filter" :aria-pressed="!selectedTags.length" @click="selectedTags = []">
+                        <g-icon v-if="!selectedTags.length" name="check"></g-icon>全部
+                    </button>
+                    <button v-for="item in tagFilters" :key="'tag:' + item.name" class="g-tag-filter"
+                        :class="tagColor(item.name)" :aria-pressed="selectedTags.includes(item.name)"
+                        @click="toggleTag(item.name)">
+                        <g-icon v-if="selectedTags.includes(item.name)" name="check"></g-icon>
+                        <i v-else-if="item.name"></i>
+                        <span>{{ item.name || '无标签' }}</span><small>{{ item.count }}</small>
+                    </button>
+                </div>
+                <div class="g-tag-result" :class="{ active: selectedTags.length }" aria-live="polite">
+                    <span>{{ selectedTags.length > 1 ? '匹配任一标签 · ' : '' }}共 <b>{{ filteredRows.length }}</b> 条隧道</span>
+                    <button v-if="selectedTags.length" class="g-btn-link" @click="selectedTags = []">清空筛选</button>
+                </div>
+            </div>
             <g-list-feedback
                 :loading="listLoading && !main_data.length"
                 :error="listError"
@@ -167,6 +246,7 @@
                                             {{ endpointProto(row.input).toUpperCase() }} →
                                             {{ endpointProto(row.output).toUpperCase() }}
                                         </div>
+                                        <g-tunnel-tags :row="row" :options="tagNames" :color="tagColor" @saved="tableData"></g-tunnel-tags>
                                     </div>
                                 </div>
                             </td>
@@ -217,6 +297,7 @@
                             </div>
                             <g-row-toggle :row="row" :pending="mutationPending[row.name]" @toggle="invokeSetDisabled"></g-row-toggle>
                         </div>
+                        <g-tunnel-tags :row="row" :options="tagNames" :color="tagColor" @saved="tableData"></g-tunnel-tags>
                         <div class="g-card-endpoints">
                             <div class="g-card-endpoint">
                                 <span class="g-endpoint-label">入口</span
@@ -378,10 +459,12 @@ module.exports = {
         "g-probe-history": httpVueLoader("/render?path=/shared/probe_history"),
         "g-probe-overview": httpVueLoader("/render?path=/shared/probe_overview"),
         "g-traffic-chart": httpVueLoader("/render?path=/shared/traffic_chart"),
+        "g-tunnel-tags": httpVueLoader("/render?path=/shared/tunnel_tags"),
     },
     data: function () {
         return {
             statusFilter: "running",
+            selectedTags: [],
             defaultLatencyMS,
             latencyMS: readLatencyMS(),
             historyTarget: null,
@@ -420,6 +503,10 @@ module.exports = {
     },
     props: ["page"],
     watch: {
+        tagNames(names) {
+            // 删除最后一个绑定后，不保留已消失的筛选项。
+            this.selectedTags = this.selectedTags.filter(tag => !tag || names.includes(tag));
+        },
         latencyMS(ms) {
             try {
                 localStorage.setItem(latencyKey, String(ms));
@@ -443,6 +530,23 @@ module.exports = {
         },
     },
     computed: {
+        tagNames() {
+            return Array.from(new Set(this.main_data.flatMap(row => row.tags)));
+        },
+        tagFilters() {
+            // 空字符串专指无标签，计数仅受搜索和运行状态影响。
+            const counts = new Map(this.tagNames.concat("").map(tag => [tag, 0]));
+            for (const row of this.searchRows) {
+                for (const tag of row.tags.length ? row.tags : [""]) counts.set(tag, counts.get(tag) + 1);
+            }
+            return Array.from(counts, ([name, count]) => ({ name, count }));
+        },
+        filteredRows() {
+            if (!this.selectedTags.length) return this.searchRows;
+            const selected = new Set(this.selectedTags);
+            return this.searchRows.filter(row => row.tags.length
+                ? row.tags.some(tag => selected.has(tag)) : selected.has(""));
+        },
         latencyBands() {
             const ms = this.latencyMS;
             return [
@@ -499,6 +603,17 @@ module.exports = {
         },
     },
     methods: {
+        toggleTag(tag) {
+            const index = this.selectedTags.indexOf(tag);
+            if (index < 0) this.selectedTags.push(tag);
+            else this.selectedTags.splice(index, 1);
+        },
+        tagColor(tag) {
+            // 颜色只由标签名决定，排序、筛选和刷新不会改变它。
+            let hash = 0;
+            for (const c of tag) hash = (hash * 31 + c.codePointAt(0)) >>> 0;
+            return tag ? "g-tag-color-" + (hash % 6) : "";
+        },
         invokeRowAction: function (action, row) {
             this.syncTargetAddr(row);
             const handlers = {
@@ -528,6 +643,7 @@ module.exports = {
             );
         },
         normalizeTunnelRow: function (item) {
+            item.tags = item.tags || [];
             item.disabled = !!item.disabled;
             const quality = item.quality_summary || {};
             const bandwidth = item.bandwidth_summary || {};
@@ -1036,6 +1152,7 @@ module.exports = {
             const payload = {
                 uuid: this.newUUID(),
                 name: this.uniqueCloneName(row.name),
+                tags: row.tags,
                 disabled: true,
                 mode: row.mode,
                 input: row.input,

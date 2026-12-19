@@ -8,6 +8,9 @@
         relay: "M4 7h15m-4-4 4 4-4 4m5 6H5m4-4-4 4 4 4",
         search: "M16 16l4 4M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0",
         plus: "M12 5v14M5 12h14",
+        tag: "M3 4a1 1 0 0 1 1-1h8l9 9a1.5 1.5 0 0 1 0 2l-7 7a1.5 1.5 0 0 1-2 0l-9-9Z M9 7.5A1.5 1.5 0 1 1 6 7.5a1.5 1.5 0 0 1 3 0",
+        check: "m4 12 5 5L20 6",
+        close: "m6 6 12 12M18 6 6 18",
         import: "M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5",
         refresh: "M20 10A8 8 0 0 0 6 6L3 9m0-6v6h6M4 14a8 8 0 0 0 14 4l3-3m0 6v-6h-6",
         more: "M5 12h.01M12 12h.01M19 12h.01",
@@ -301,6 +304,9 @@
                 return countRows(this.main_data);
             },
             filteredRows: function () {
+                return this.searchRows;
+            },
+            searchRows: function () {
                 const query = this.searchText.trim().toLowerCase();
                 return this.main_data.filter((row) => {
                     if (this.statusFilter === "off" && !row.disabled) return false;
