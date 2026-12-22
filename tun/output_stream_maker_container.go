@@ -19,6 +19,8 @@ streamMakerContainer 的一个线程安全实现（将其加入本文件或替�
 */
 
 type streamMakerContainer struct {
+	name       string
+	slot       int
 	maker      core.IStreamMaker
 	expireDate time.Time
 	autoExpire int
@@ -33,10 +35,19 @@ func (s *streamMakerContainer) SetMaker(m core.IStreamMaker, autoExpire int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if atomic.LoadInt32(&s.closed) > 0 {
+		if m != nil {
+			_ = m.Close()
+		}
+		return
+	}
 	if s.maker != nil {
 		_ = s.maker.Close()
 	}
 
+	if y, ok := m.(*TCPYamuxSession); ok {
+		y.socket = currentMuxMonitor.Load().attach(s.name, "dial", s.slot, y.conn, y.session.CloseChan())
+	}
 	s.maker = m
 	s.autoExpire = autoExpire
 
@@ -44,6 +55,16 @@ func (s *streamMakerContainer) SetMaker(m core.IStreamMaker, autoExpire int) {
 		s.created = time.Now()
 	} else {
 		atomic.StoreInt32(&s.creating, 0)
+	}
+}
+
+// 失败可能来自刚被替换的旧会话，不能因此关闭新连接。
+func (s *streamMakerContainer) invalidate(failed core.IStreamMaker) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.maker == failed && failed != nil {
+		_ = failed.Close()
+		s.maker = nil
 	}
 }
 
@@ -85,6 +106,10 @@ func (s *streamMakerContainer) TryStartCreate(fn func()) bool {
 		defer atomic.StoreInt32(&s.creating, 0)
 		// 如果被 Close 掉了，就不执行创建逻辑
 		if atomic.LoadInt32(&s.closed) > 0 {
+			return
+		}
+		// 先前检查可用性后，另一个创建任务可能已经完成。
+		if _, ok := s.GetMaker(); ok {
 			return
 		}
 

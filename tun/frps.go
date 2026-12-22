@@ -21,12 +21,12 @@ type Frps struct {
 }
 
 func NewFrps(cfg Config) (*Frps, error) {
-	input, err := newInput(cfg.Input, cfg.InProtoCfg, NewCommonCounter(cfg.UUID, cfg.Input), NewCommonCounter(cfg.UUID, cfg.Input))
+	input, err := newInput(cfg.Name, cfg.Input, cfg.InProtoCfg, NewCommonCounter(cfg.UUID, cfg.Input), NewCommonCounter(cfg.UUID, cfg.Input))
 	if err != nil {
 		return nil, err
 	}
 
-	worker, err := newInput(cfg.Output, cfg.OutProtoCfg, NewCommonCounter(cfg.UUID, cfg.Output), NewCommonCounter(cfg.UUID, cfg.Output))
+	worker, err := newInput(cfg.Name, cfg.Output, cfg.OutProtoCfg, NewCommonCounter(cfg.UUID, cfg.Output), NewCommonCounter(cfg.UUID, cfg.Output))
 	if err != nil {
 		return nil, err
 	}
@@ -49,14 +49,14 @@ func NewFrps(cfg Config) (*Frps, error) {
 
 func (s *Frps) Run() error {
 	s.trafficHistory.start(time.Now())
+	s.input.SetOnNewStream(s.handleInputStream)
+	s.worker.SetOnNewStream(s.HandlerWorkerStream)
 	if err := s.runStage("input", s.input.Run); err != nil {
 		return err
 	}
-	s.input.SetOnNewStream(s.handleInputStream)
 	if err := s.runStage("worker", s.worker.Run); err != nil {
 		return err
 	}
-	s.worker.SetOnNewStream(s.HandlerWorkerStream)
 	s.SetStatus("running")
 	return nil
 }

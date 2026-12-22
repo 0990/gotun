@@ -31,7 +31,7 @@ type outputService struct {
 }
 
 func NewServer(cfg Config) (*Server, error) {
-	input, err := newInput(cfg.Input, cfg.InProtoCfg, NewUplinkCounter(cfg.Name, cfg.Input), NewDownlinkCounter(cfg.Name, cfg.Input))
+	input, err := newInput(cfg.Name, cfg.Input, cfg.InProtoCfg, NewUplinkCounter(cfg.Name, cfg.Input), NewDownlinkCounter(cfg.Name, cfg.Input))
 	if err != nil {
 		return nil, err
 	}

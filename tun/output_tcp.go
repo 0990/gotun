@@ -29,7 +29,7 @@ func dialTCP(addr string, config string, readerCounter, writeCounter stats.Count
 	return &TCPConn{Conn: conn}, nil
 }
 
-func dialTCPConn(ctx context.Context, addr, head string, readCounter, writeCounter stats.Counter) (net.Conn, error) {
+func dialTCPConn(ctx context.Context, addr, head string, readCounter, writeCounter stats.Counter) (*StatsConn, error) {
 	var dialer net.Dialer
 	raw, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {

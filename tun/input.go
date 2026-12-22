@@ -19,7 +19,7 @@ type input interface {
 	SetOnNewStream(func(stream core.IStream))
 }
 
-func newInput(input string, config string, readCounter, writeCounter stats.Counter) (input, error) {
+func newInput(name, input, config string, readCounter, writeCounter stats.Counter) (input, error) {
 	proto, addr, err := parseProtocol(input)
 	if err != nil {
 		return nil, err
@@ -28,7 +28,12 @@ func newInput(input string, config string, readCounter, writeCounter stats.Count
 	case TCP:
 		return NewInputTCP(addr, config, readCounter, writeCounter)
 	case TcpMux:
-		return NewInputTcpMux(addr, config, readCounter, writeCounter)
+		in, err := NewInputTcpMux(addr, config, readCounter, writeCounter)
+		if err != nil {
+			return nil, err
+		}
+		in.name = name
+		return in, nil
 	case UDP:
 		return NewInputUDP(addr, config, readCounter, writeCounter)
 	case QUIC:

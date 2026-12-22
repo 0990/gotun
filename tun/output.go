@@ -84,6 +84,7 @@ func NewOutput(name string, output string, config string, extendStr string, read
 	}
 
 	o := &Output{
+		tcpMux:     proto == TcpMux,
 		makeStream: makeStream, makeStreamMaker: makeStreamMaker,
 		name: name, addr: addr, config: config, extend: extend,
 		poolNum: extend.MuxConn, autoExpire: extend.AutoExpire,
@@ -93,10 +94,14 @@ func NewOutput(name string, output string, config string, extendStr string, read
 	if err := o.CheckCfg(); err != nil {
 		return nil, err
 	}
+	for k := range o.poolNum {
+		o.makerPools = append(o.makerPools, &streamMakerContainer{name: o.name, slot: k})
+	}
 	return o, nil
 }
 
 type Output struct {
+	tcpMux          bool
 	makeStreamMaker makeStreamMakerFunc
 	makeStream      makeStreamFunc
 
@@ -107,7 +112,7 @@ type Output struct {
 
 	poolNum    int //此值>0时，会预先生成muxConnNum个连接，用于后续的多路复用，<=0时，每次都会新建连接
 	makerPools []*streamMakerContainer
-	poolIdx    atomic.Int32
+	poolIdx    atomic.Uint32
 
 	autoExpire int //此值>0，当makerPool中的连接时间（秒）达到此值时，会重建连接
 
@@ -132,15 +137,12 @@ func (p *Output) CheckCfg() error {
 }
 
 func (p *Output) Run() error {
-	makers := make([]*streamMakerContainer, p.poolNum)
-	for k := range makers {
-		m := p.waitCreateStreamMaker()
-
-		w := &streamMakerContainer{}
-		w.SetMaker(m, p.autoExpire)
-		makers[k] = w
+	for _, w := range p.makerPools {
+		w.SetMaker(p.waitCreateStreamMaker(), p.autoExpire)
+		if atomic.LoadInt32(&p.close) > 0 {
+			return errors.New("出口已关闭")
+		}
 	}
-	p.makerPools = makers
 	connStreamGauge.Reset()
 	return nil
 }
@@ -158,16 +160,28 @@ func (p *Output) GetBandwidthStream() (core.IStream, error) {
 	return p.getStream(false, "bandwidth")
 }
 
-func (p *Output) getStream(trackQuality bool, purpose string) (core.IStream, error) {
+func (p *Output) getStream(trackQuality bool, purpose string) (stream core.IStream, err error) {
 	now := time.Now()
 	status := ""
+	kind := 0
+	switch purpose {
+	case "probe":
+		kind = 1
+	case "bandwidth":
+		kind = 2
+	}
 	defer func() {
 		duration := time.Since(now).Seconds()
 		openStreamHistogram.WithLabelValues(status).Observe(duration)
+		if m := currentMuxMonitor.Load(); p.tcpMux && m != nil {
+			result := "success"
+			if err != nil {
+				result = "error"
+			}
+			m.opens.WithLabelValues(p.name, muxPurposes[kind], result).Observe(duration)
+		}
 	}()
 
-	var stream core.IStream
-	var err error
 	if purpose != "" {
 		purpose += "_"
 	}
@@ -190,9 +204,13 @@ func (p *Output) getStream(trackQuality bool, purpose string) (core.IStream, err
 			logrus.WithError(err).Warn("等待创建复用连接失败")
 		} else {
 			connStreamGauge.WithLabelValues(util.ToString(idx)).Inc()
-			stream, err = maker.OpenStream()
+			if y, ok := maker.(*TCPYamuxSession); ok {
+				stream, err = y.open(kind)
+			} else {
+				stream, err = maker.OpenStream()
+			}
 			if err != nil {
-				p.invalidateMaker(idx)
+				p.makerPools[idx].invalidate(maker)
 			}
 		}
 	}
@@ -209,18 +227,10 @@ func (p *Output) getStream(trackQuality bool, purpose string) (core.IStream, err
 	return stream, nil
 }
 
-func (p *Output) invalidateMaker(idx int) {
-	if idx < 0 || idx >= len(p.makerPools) {
-		return
-	}
-	p.makerPools[idx].SetMaker(nil, p.autoExpire)
-}
-
 func (p *Output) getStreamMaker() (int, core.IStreamMaker, bool) {
 	// 遍历 pool 找到已有 maker 的 slot
-	for i := 0; i < p.poolNum; i++ {
-		idx := int(p.poolIdx.Load()) % p.poolNum
-		p.poolIdx.Add(1)
+	for range p.poolNum {
+		idx := int((p.poolIdx.Add(1) - 1) % uint32(p.poolNum))
 
 		w := p.makerPools[idx]
 		if m, ok := w.GetMaker(); ok {
@@ -256,7 +266,7 @@ func (p *Output) waitStreamMakerCreated() (int, core.IStreamMaker, error) {
 			return -1, nil, errors.New("output closed")
 		}
 
-		for i := 0; i < p.poolNum; i++ {
+		for i := range p.poolNum {
 
 			w := p.makerPools[i]
 
@@ -271,6 +281,9 @@ func (p *Output) waitStreamMakerCreated() (int, core.IStreamMaker, error) {
 func (p *Output) waitCreateStreamMaker() core.IStreamMaker {
 
 	for {
+		if atomic.LoadInt32(&p.close) > 0 {
+			return nil
+		}
 		logrus.Debug("creating StreamMaker....")
 		if conn, err := p.makeStreamMaker(context.Background(), p.addr, p.config, p.readCounter, p.writeCounter); err == nil {
 			logrus.Debug("creating StreamMaker ok")

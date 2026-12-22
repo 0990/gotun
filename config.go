@@ -8,6 +8,8 @@ import (
 )
 
 type AppConfig struct {
+	TCPMuxMetricsDisabled   bool   `yaml:"tcpmux_metrics_disabled"`
+	TCPMuxMetricSlots       int    `yaml:"tcpmux_metric_slots"`
 	WebListen               string `yaml:"web_listen"`                   //监听地址
 	WebUsername             string `yaml:"web_username"`                 //账号
 	WebPassword             string `yaml:"web_password"`                 //密码
@@ -78,6 +80,10 @@ func addComments(node *yaml.Node) {
 			key.HeadComment = "每小时登录失败限制次数"
 		case "log_level":
 			key.HeadComment = "日志等级:debug/info/warn/error"
+		case "tcpmux_metrics_disabled":
+			key.HeadComment = "开启监控端口时，设为 true 可单独停用 TCPMux 采样"
+		case "tcpmux_metric_slots":
+			key.HeadComment = "额外导出每个隧道前 N 个拨出槽位，默认 0，最多 64"
 		case "metrics_listen":
 			key.HeadComment = "监控监听地址(pprof与prometheus共用),为空则不开启"
 		}

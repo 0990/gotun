@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/0990/gotun/pkg/stats"
@@ -14,9 +15,11 @@ import (
 
 type inputTCP struct {
 	listenerInput
-	addr, head                string
+	name, addr, head          string
 	readCounter, writeCounter stats.Counter
 	mux                       bool
+	sessionMu                 sync.Mutex
+	sessions                  map[*yamux.Session]struct{}
 }
 
 type inputTcpMux struct{ *inputTCP }
@@ -34,7 +37,7 @@ func NewInputTcpMux(addr, extra string, readCounter, writeCounter stats.Counter)
 	if err != nil {
 		return nil, err
 	}
-	return &inputTcpMux{&inputTCP{addr: addr, head: cfg.Head, readCounter: readCounter, writeCounter: writeCounter, mux: true}}, nil
+	return &inputTcpMux{&inputTCP{addr: addr, head: cfg.Head, readCounter: readCounter, writeCounter: writeCounter, mux: true, sessions: make(map[*yamux.Session]struct{})}}, nil
 }
 
 func (p *listenerInput) listenTCP(addr string, handle func(net.Conn)) error {
@@ -77,13 +80,40 @@ func (p *inputTCP) handleConn(raw net.Conn) {
 		return
 	}
 	defer session.Close()
+	p.sessionMu.Lock()
+	if p.closed.Load() {
+		p.sessionMu.Unlock()
+		return
+	}
+	p.sessions[session] = struct{}{}
+	p.sessionMu.Unlock()
+	defer func() {
+		p.sessionMu.Lock()
+		delete(p.sessions, session)
+		p.sessionMu.Unlock()
+	}()
+	socket := currentMuxMonitor.Load().attach(p.name, "accept", -1, conn, session.CloseChan())
+	defer socket.detach()
 	for {
 		stream, err := session.AcceptStream()
 		if err != nil || p.closed.Load() {
 			return
 		}
-		go p.OnNewStream(&TCPYamuxStream{stream})
+		go p.OnNewStream(&TCPYamuxStream{Stream: stream})
 	}
+}
+
+// 关闭监听器后，唤醒仍阻塞在 AcceptStream 的会话并停止采样。
+func (p *inputTcpMux) Close() error {
+	err := p.listenerInput.Close()
+	p.sessionMu.Lock()
+	sessions := p.sessions
+	p.sessions = nil
+	p.sessionMu.Unlock()
+	for session := range sessions {
+		_ = session.Close()
+	}
+	return err
 }
 
 func tcpTrimHead(conn net.Conn, str string) error {
