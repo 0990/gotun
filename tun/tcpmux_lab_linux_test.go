@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strconv"
@@ -17,6 +18,8 @@ import (
 
 	"github.com/0990/gotun/core"
 	"github.com/0990/gotun/pkg/stats"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"golang.org/x/sys/unix"
 )
 
@@ -62,8 +65,22 @@ func TestTCPMuxLab(t *testing.T) {
 	}
 	enabled := os.Getenv("LAB_METRICS") == "on"
 	var monitor *muxMonitor
+	reg := prometheus.NewRegistry()
 	if enabled {
-		monitor, _ = startMuxTest(t, 10)
+		t.Cleanup(StartTCPMuxMetrics(reg, 10))
+		monitor = currentMuxMonitor.Load()
+	}
+	// 两组使用相同的 HTTP 抓取频率，关闭组仅保留基础指标。
+	var server *httptest.Server
+	var interval time.Duration
+	if raw := os.Getenv("LAB_SCRAPE_INTERVAL"); raw != "" {
+		interval, err = time.ParseDuration(raw)
+		if err != nil || interval <= 0 || interval >= duration {
+			t.Fatal("抓取周期必须为正且小于压测时长")
+		}
+		reg.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
+		server = httptest.NewServer(promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+		defer server.Close()
 	}
 	rate, err := strconv.Atoi(os.Getenv("LAB_MIBPS"))
 	if err != nil || rate < 0 || rate > 10000 {
@@ -164,6 +181,26 @@ func TestTCPMuxLab(t *testing.T) {
 	cpu := labCPU(t)
 	start := time.Now()
 	end := start.Add(duration)
+	var scrapes int
+	if server != nil {
+		wg.Go(func() {
+			for next := start.Add(interval); next.Before(end); next = next.Add(interval) {
+				time.Sleep(time.Until(next))
+				resp, err := server.Client().Get(server.URL + "/metrics")
+				if err != nil {
+					t.Errorf("抓取失败: %v", err)
+					return
+				}
+				n, err := io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+				if err != nil || n == 0 || resp.StatusCode != 200 {
+					t.Errorf("抓取异常: %d, %d 字节, %v", resp.StatusCode, n, err)
+					return
+				}
+				scrapes++
+			}
+		})
+	}
 	for i := range downloads {
 		s, err := o.GetStream()
 		if err != nil {
@@ -265,6 +302,7 @@ func TestTCPMuxLab(t *testing.T) {
 		}
 	}
 	data, err := json.Marshal(map[string]any{
+		"scrape_interval_s": interval.Seconds(), "scrapes": scrapes,
 		"metrics": enabled, "duration_s": duration.Seconds(), "downloads": downloads,
 		"mode": os.Getenv("LAB_MODE"), "rate_limit_mibps": rate, "timeout_s": timeout.Seconds(),
 		"MiBps": float64(total) / (1 << 20) / duration.Seconds(), "cpu_pct": cpuPct, "slots": slots,

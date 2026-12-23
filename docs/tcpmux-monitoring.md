@@ -1,7 +1,5 @@
 # TCPMux 第一阶段使用说明
 
-[当前验证进度、线上记录与交接](tcpmux-context.md)
-
 这版保留轮询、连接池大小、拥塞控制和 Yamux 窗口。目标是用两端的观测数据判断卡顿是否集中在几条连接上。[本地验收报告](tcpmux-acceptance.md) 记录了实验条件和局限。
 
 ## 部署与回退
@@ -22,6 +20,7 @@ tcpmux_metric_slots: 10
 
 ## 看板怎么读
 
+- 先按实例确认 Prometheus 抓取成功率和样本数。若每 15 秒抓取一次，连续 5 分钟通常应有 20 条 `up` 样本。目标消失时可能没有失败记录，不能仅凭成功率判断数据完整。
 - 先看有效采样连接数和底层连接总数是否一致。Linux 在后台每 2 秒采样一次，失败或样本过期时停止输出该连接的内核读数。非 Linux 仍提供逻辑流、流量和探测，TCP_INFO 缺测会记录为 `unsupported`。
 - 对照同一时段的帧探测 P95、失败次数、业务活跃流和收发速度，找出变慢的拨出槽位。打开耗时只覆盖取流到打开结束。探测耗时从取得逻辑流、开始帧握手到探测结束。两者均不能替代真实用户的请求耗时。
 - 下载时看出口服务器向客户端发送的那段 TCP，通常是出口的 `accept`。中转时每个 TCP 分段分别看。客户端的发送积压和重传主要说明上行，不能直接推断下行。
@@ -62,7 +61,10 @@ LAB_DURATION=42s LAB_MIBPS=32 bash scripts/tcpmux-lab.sh loss > loss.jsonl
 LAB_DURATION=42s bash scripts/tcpmux-lab.sh delay
 LAB_DURATION=42s bash scripts/tcpmux-lab.sh limit
 LAB_DURATION=10s LAB_ROUNDS=6 bash scripts/tcpmux-lab.sh compare > compare.jsonl
+LAB_DURATION=18s LAB_SCRAPE_INTERVAL=15s LAB_ROUNDS=4 GOMAXPROCS=4 taskset -c 4,6,8,10 bash scripts/tcpmux-lab.sh compare
 ```
+
+最后一条为可选的固定 CPU 对照，按本机可用核心调整编号。默认不抓取。设置 `LAB_SCRAPE_INTERVAL` 后，两组在隔离网络中按该间隔请求本机 HTTP 指标并读完响应，首次抓取在一个周期后，周期须小于单轮时长。关闭组提供 Go 与进程指标，开启组另含 TCPMux。JSON 中的 `scrapes` 是该轮完成的抓取次数。进程 CPU 包含本地 HTTP 客户端，实验不含跨机链路、线上其他隧道和 Prometheus 入库成本。
 
 也可以在其他系统交叉编译 `GOOS=linux CGO_ENABLED=0 go test -c ./tun -o tun.test`，将相同架构的测试程序复制到 Linux，赋予执行权限后通过 `LAB_BIN=/绝对路径/tun.test` 跳过脚本编译。
 
