@@ -114,7 +114,8 @@ type Output struct {
 	makerPools []*streamMakerContainer
 	poolIdx    atomic.Uint32
 
-	autoExpire int //此值>0，当makerPool中的连接时间（秒）达到此值时，会重建连接
+	autoExpire    int //此值>0，当makerPool中的连接时间（秒）达到此值时，会重建连接
+	redialBackoff time.Duration
 
 	close int32
 
@@ -138,7 +139,7 @@ func (p *Output) CheckCfg() error {
 
 func (p *Output) Run() error {
 	for _, w := range p.makerPools {
-		w.SetMaker(p.waitCreateStreamMaker(), p.autoExpire)
+		w.SetMaker(p.waitCreateStreamMakerForSlot(w, false, ""), p.autoExpire)
 		if atomic.LoadInt32(&p.close) > 0 {
 			return errors.New("出口已关闭")
 		}
@@ -240,8 +241,9 @@ func (p *Output) getStreamMaker() (int, core.IStreamMaker, bool) {
 		// 如果没有 maker，就尽量 **只启动一次** 创建任务（TryStartCreate 内部保证原子性）
 		// 其它并发者不会重复启动创建 goroutine。
 		started := w.TryStartCreate(func() {
+			trigger := w.consumeTrigger()
 			// 创建函数在单独的 goroutine 中执行
-			m := p.waitCreateStreamMaker()
+			m := p.waitCreateStreamMakerForSlot(w, true, trigger)
 			// 无论成功或失败都调用 SetMaker（nil 表示创建失败/关闭等）
 			// SetMaker 里应该处理 nil 的安全性
 			w.SetMaker(m, p.autoExpire)
@@ -279,22 +281,76 @@ func (p *Output) waitStreamMakerCreated() (int, core.IStreamMaker, error) {
 }
 
 func (p *Output) waitCreateStreamMaker() core.IStreamMaker {
+	return p.waitCreateStreamMakerForSlot(nil, false, "")
+}
+
+func (p *Output) waitCreateStreamMakerForSlot(w *streamMakerContainer, isRedial bool, trigger string) core.IStreamMaker {
+	backoff := p.redialBackoff
+	if backoff <= 0 {
+		backoff = time.Second
+	}
+	if trigger == "" {
+		trigger = muxTriggerOther
+	}
+	redialStart := time.Now()
+	attempt := 0
+	slot := -1
+	var targetGen uint64
+	if w != nil {
+		slot = w.slot
+		targetGen = w.nextGen()
+	}
 
 	for {
 		if atomic.LoadInt32(&p.close) > 0 {
 			return nil
 		}
+		attempt++
+		attemptStart := time.Now()
+		ctx := context.Background()
+		if p.tcpMux && w != nil {
+			ctx = withMuxDialMeta(ctx, p.name, slot, targetGen)
+		}
 		logrus.Debug("creating StreamMaker....")
-		if conn, err := p.makeStreamMaker(context.Background(), p.addr, p.config, p.readCounter, p.writeCounter); err == nil {
+		if conn, err := p.makeStreamMaker(ctx, p.addr, p.config, p.readCounter, p.writeCounter); err == nil {
 			logrus.Debug("creating StreamMaker ok")
+			if p.tcpMux && isRedial {
+				dur := time.Since(attemptStart)
+				currentMuxMonitor.Load().recordRedial(p.name, slot, "success", trigger, dur)
+				logrus.WithFields(logrus.Fields{
+					"tunnel":     p.name,
+					"slot":       slot,
+					"gen":        targetGen,
+					"trigger":    trigger,
+					"attempts":   attempt,
+					"attempt_ms": dur.Milliseconds(),
+					"total_ms":   time.Since(redialStart).Milliseconds(),
+				}).Info("TCPMux 拨出槽重拨成功")
+			}
 			return conn
 		} else {
 			//如果关闭了，就不再重连
 			if atomic.LoadInt32(&p.close) > 0 {
 				return nil
 			}
-			logrus.Warn("re-connecting:", err)
-			time.Sleep(time.Second)
+			if p.tcpMux && isRedial {
+				dur := time.Since(attemptStart)
+				reason := classifyRedialError(err)
+				currentMuxMonitor.Load().recordRedial(p.name, slot, "error", reason, dur)
+				logrus.WithFields(logrus.Fields{
+					"tunnel":     p.name,
+					"slot":       slot,
+					"gen":        targetGen,
+					"trigger":    trigger,
+					"attempt":    attempt,
+					"attempt_ms": dur.Milliseconds(),
+					"total_ms":   time.Since(redialStart).Milliseconds(),
+					"reason":     reason,
+				}).WithError(err).Warn("TCPMux 拨出槽重拨失败")
+			} else {
+				logrus.Warn("re-connecting:", err)
+			}
+			time.Sleep(backoff)
 		}
 	}
 }

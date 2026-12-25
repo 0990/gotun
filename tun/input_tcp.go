@@ -18,8 +18,9 @@ type inputTCP struct {
 	name, addr, head          string
 	readCounter, writeCounter stats.Counter
 	mux                       bool
+	notsentLowat              int
 	sessionMu                 sync.Mutex
-	sessions                  map[*yamux.Session]struct{}
+	sessions                  map[*yamux.Session]*muxSessionMeta
 }
 
 type inputTcpMux struct{ *inputTCP }
@@ -37,7 +38,15 @@ func NewInputTcpMux(addr, extra string, readCounter, writeCounter stats.Counter)
 	if err != nil {
 		return nil, err
 	}
-	return &inputTcpMux{&inputTCP{addr: addr, head: cfg.Head, readCounter: readCounter, writeCounter: writeCounter, mux: true, sessions: make(map[*yamux.Session]struct{})}}, nil
+	return &inputTcpMux{&inputTCP{
+		addr:         addr,
+		head:         cfg.Head,
+		readCounter:  readCounter,
+		writeCounter: writeCounter,
+		mux:          true,
+		notsentLowat: resolveTCPMuxNotsentLowat(cfg.NotsentLowat),
+		sessions:     make(map[*yamux.Session]*muxSessionMeta),
+	}}, nil
 }
 
 func (p *listenerInput) listenTCP(addr string, handle func(net.Conn)) error {
@@ -75,7 +84,9 @@ func (p *inputTCP) handleConn(raw net.Conn) {
 		return
 	}
 	defer conn.Close()
-	session, err := yamux.Server(conn, newYamuxConfig())
+	applyTCPMuxNotsentLowat(raw, p.notsentLowat)
+	meta := newMuxSessionMeta(p.name, "accept", -1, 0, conn)
+	session, err := yamux.Server(conn, newYamuxConfigWithMeta(meta))
 	if err != nil {
 		return
 	}
@@ -83,9 +94,11 @@ func (p *inputTCP) handleConn(raw net.Conn) {
 	p.sessionMu.Lock()
 	if p.closed.Load() {
 		p.sessionMu.Unlock()
+		meta.markCloseReason(muxCloseActive)
+		meta.recordClose(muxCloseActive)
 		return
 	}
-	p.sessions[session] = struct{}{}
+	p.sessions[session] = meta
 	p.sessionMu.Unlock()
 	defer func() {
 		p.sessionMu.Lock()
@@ -93,7 +106,22 @@ func (p *inputTCP) handleConn(raw net.Conn) {
 		p.sessionMu.Unlock()
 	}()
 	socket := currentMuxMonitor.Load().attach(p.name, "accept", -1, conn, session.CloseChan())
-	defer socket.detach()
+	meta.attachSocket(socket)
+	meta.watchClose(session.CloseChan())
+	defer func() {
+		if p.closed.Load() {
+			meta.markCloseReason(muxCloseActive)
+		}
+		meta.recordClose("")
+		socket.detach()
+	}()
+	logrus.WithFields(logrus.Fields{
+		"tunnel":     p.name,
+		"side":       "accept",
+		"session_id": meta.sessionID,
+		"local":      meta.localAddr,
+		"remote":     meta.remoteAddr,
+	}).Debug("TCPMux 接收会话已建立")
 	for {
 		stream, err := session.AcceptStream()
 		if err != nil || p.closed.Load() {
@@ -110,7 +138,9 @@ func (p *inputTcpMux) Close() error {
 	sessions := p.sessions
 	p.sessions = nil
 	p.sessionMu.Unlock()
-	for session := range sessions {
+	for session, meta := range sessions {
+		meta.markCloseReason(muxCloseActive)
+		meta.recordClose(muxCloseActive)
 		_ = session.Close()
 	}
 	return err

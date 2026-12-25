@@ -51,12 +51,13 @@ type muxSocket struct {
 }
 
 type muxMonitor struct {
-	detail                    int
-	readInfo                  func(net.Conn) (muxTCPInfo, error)
-	mu                        sync.Mutex
-	sockets                   map[*muxSocket]struct{}
-	opens, probes             *prometheus.HistogramVec
-	rx, tx, retrans, failures *prometheus.CounterVec
+	detail                            int
+	readInfo                          func(net.Conn) (muxTCPInfo, error)
+	mu                                sync.Mutex
+	sockets                           map[*muxSocket]struct{}
+	opens, probes, redialDuration     *prometheus.HistogramVec
+	rx, tx, retrans, failures         *prometheus.CounterVec
+	closes, redials                   *prometheus.CounterVec
 }
 
 var muxLabels = []string{"tunnel", "side", "slot"}
@@ -92,10 +93,16 @@ func StartTCPMuxMetrics(reg prometheus.Registerer, detail int) func() {
 		tx:       counter("sent_bytes_total", "底层连接写入的字节数"),
 		retrans:  counter("tcp_retransmitted_bytes_total", "同一连接相邻有效采样的重传字节增量累计"),
 		failures: counter("sample_errors_total", "采样失败次数", "reason"),
-		opens:    histogram("open_duration_seconds", "分配请求到打开逻辑流结束的耗时", "tunnel", "purpose", "result"),
-		probes:   histogram("probe_duration_seconds", "帧探测耗时，含失败前等待时间", "tunnel", "slot", "result"),
+		closes:   counter("session_closes_total", "底层 TCPMux 会话关闭次数", "reason"),
+		redials: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gotun_tcpmux_redial_total",
+			Help: "拨出槽运行期重拨尝试次数",
+		}, []string{"tunnel", "slot", "result", "reason"}),
+		opens:          histogram("open_duration_seconds", "分配请求到打开逻辑流结束的耗时", "tunnel", "purpose", "result"),
+		probes:         histogram("probe_duration_seconds", "帧探测耗时，含失败前等待时间", "tunnel", "slot", "result"),
+		redialDuration: histogram("redial_duration_seconds", "拨出槽单次重拨耗时", "tunnel", "slot", "result"),
 	}
-	collectors := []prometheus.Collector{m, m.rx, m.tx, m.retrans, m.failures, m.opens, m.probes}
+	collectors := []prometheus.Collector{m, m.rx, m.tx, m.retrans, m.failures, m.closes, m.redials, m.opens, m.probes, m.redialDuration}
 	reg.MustRegister(collectors...)
 	currentMuxMonitor.Store(m)
 	stop, stopped := make(chan struct{}), make(chan struct{})
@@ -170,6 +177,66 @@ func (s *muxSocket) detach() {
 	s.monitor.mu.Lock()
 	delete(s.monitor.sockets, s)
 	s.monitor.mu.Unlock()
+}
+
+type muxCloseSnapshot struct {
+	info            muxTCPInfo
+	hasInfo         bool
+	lastOK          time.Time
+	peak15s         uint32
+	hasPeak         bool
+	active, pending [3]int64
+}
+
+func (s *muxSocket) snapshotForClose(now time.Time) muxCloseSnapshot {
+	var snap muxCloseSnapshot
+	if s == nil {
+		return snap
+	}
+	for i := range muxPurposes {
+		snap.active[i] = s.active[i].Load()
+		snap.pending[i] = s.pending[i].Load()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.lastOK.IsZero() {
+		snap.info = s.info
+		snap.hasInfo = true
+		snap.lastOK = s.lastOK
+	}
+	for _, p := range s.peaks {
+		if !p.at.IsZero() && now.Sub(p.at) <= 15*time.Second {
+			if !snap.hasPeak || p.bytes > snap.peak15s {
+				snap.peak15s = p.bytes
+				snap.hasPeak = true
+			}
+		}
+	}
+	return snap
+}
+
+func (m *muxMonitor) recordSessionClose(tunnel, side string, slot int, reason string) {
+	if m == nil || tunnel == "" {
+		return
+	}
+	m.closes.WithLabelValues(tunnel, side, "all", reason).Inc()
+	if side == "dial" && slot >= 0 && slot < m.detail {
+		m.closes.WithLabelValues(tunnel, side, strconv.Itoa(slot), reason).Inc()
+	}
+}
+
+func (m *muxMonitor) recordRedial(tunnel string, slot int, result, reason string, duration time.Duration) {
+	if m == nil || tunnel == "" {
+		return
+	}
+	sec := duration.Seconds()
+	m.redials.WithLabelValues(tunnel, "all", result, reason).Inc()
+	m.redialDuration.WithLabelValues(tunnel, "all", result).Observe(sec)
+	if slot >= 0 && slot < m.detail {
+		slotLabel := strconv.Itoa(slot)
+		m.redials.WithLabelValues(tunnel, slotLabel, result, reason).Inc()
+		m.redialDuration.WithLabelValues(tunnel, slotLabel, result).Observe(sec)
+	}
 }
 
 func (s *muxSocket) closed() bool {

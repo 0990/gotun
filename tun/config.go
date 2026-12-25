@@ -49,11 +49,13 @@ type OutProtoTCP struct {
 }
 
 type InProtoTCPMux struct {
-	Head string `json:"head"` //头部字段匹配删除
+	Head         string `json:"head"`                    //头部字段匹配删除
+	NotsentLowat int    `json:"notsent_lowat,omitempty"` //TCP_NOTSENT_LOWAT（字节）：0 默认 128 KiB，负数关闭，正数自定义
 }
 
 type OutProtoTCPMux struct {
-	Head string `json:"head"` //头部数据填充
+	Head         string `json:"head"`                    //头部数据填充
+	NotsentLowat int    `json:"notsent_lowat,omitempty"` //TCP_NOTSENT_LOWAT（字节）：0 默认 128 KiB，负数关闭，正数自定义
 }
 
 type InProtoSocks5X struct {

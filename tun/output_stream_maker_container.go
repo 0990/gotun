@@ -26,9 +26,49 @@ type streamMakerContainer struct {
 	autoExpire int
 	mu         sync.RWMutex
 
+	gen            atomic.Uint64
+	triggerMu      sync.Mutex
+	pendingTrigger string
+
 	created  time.Time
 	creating int32
 	closed   int32
+}
+
+func (s *streamMakerContainer) nextGen() uint64 {
+	return s.gen.Load() + 1
+}
+
+func (s *streamMakerContainer) setTrigger(trigger string) {
+	if trigger == "" {
+		return
+	}
+	s.triggerMu.Lock()
+	if s.pendingTrigger == "" {
+		s.pendingTrigger = trigger
+	}
+	s.triggerMu.Unlock()
+}
+
+func (s *streamMakerContainer) consumeTrigger() string {
+	s.triggerMu.Lock()
+	t := s.pendingTrigger
+	s.pendingTrigger = ""
+	s.triggerMu.Unlock()
+	if t == "" {
+		return muxTriggerOther
+	}
+	return t
+}
+
+func closeMakerWithReason(m core.IStreamMaker, reason string) error {
+	if m == nil {
+		return nil
+	}
+	if y, ok := m.(*TCPYamuxSession); ok {
+		return y.closeWithReason(reason)
+	}
+	return m.Close()
 }
 
 func (s *streamMakerContainer) SetMaker(m core.IStreamMaker, autoExpire int) {
@@ -36,17 +76,24 @@ func (s *streamMakerContainer) SetMaker(m core.IStreamMaker, autoExpire int) {
 	defer s.mu.Unlock()
 
 	if atomic.LoadInt32(&s.closed) > 0 {
-		if m != nil {
-			_ = m.Close()
-		}
+		_ = closeMakerWithReason(m, muxCloseActive)
 		return
 	}
 	if s.maker != nil {
-		_ = s.maker.Close()
+		replaceReason := muxCloseActive
+		if s.autoExpire > 0 && time.Since(s.created) > time.Duration(s.autoExpire)*time.Second && !s.maker.IsClosed() {
+			replaceReason = muxCloseExpired
+		}
+		_ = closeMakerWithReason(s.maker, replaceReason)
 	}
 
-	if y, ok := m.(*TCPYamuxSession); ok {
-		y.socket = currentMuxMonitor.Load().attach(s.name, "dial", s.slot, y.conn, y.session.CloseChan())
+	if m != nil {
+		gen := s.gen.Add(1)
+		if y, ok := m.(*TCPYamuxSession); ok {
+			y.meta.bindSlot(s.name, s.slot, gen)
+			y.socket = currentMuxMonitor.Load().attach(s.name, "dial", s.slot, y.conn, y.session.CloseChan())
+			y.meta.attachSocket(y.socket)
+		}
 	}
 	s.maker = m
 	s.autoExpire = autoExpire
@@ -63,7 +110,8 @@ func (s *streamMakerContainer) invalidate(failed core.IStreamMaker) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.maker == failed && failed != nil {
-		_ = failed.Close()
+		s.setTrigger(muxTriggerOpenError)
+		_ = closeMakerWithReason(failed, muxCloseOpenError)
 		s.maker = nil
 	}
 }
@@ -77,12 +125,18 @@ func (s *streamMakerContainer) GetMaker() (core.IStreamMaker, bool) {
 	}
 
 	if s.maker.IsClosed() {
-		logrus.Warningf("streamMakerContainer is closed")
+		s.setTrigger(muxTriggerClosed)
+		logrus.WithFields(logrus.Fields{
+			"tunnel": s.name,
+			"slot":   s.slot,
+			"gen":    s.gen.Load(),
+		}).Warn("复用连接槽位会话已关闭，准备重建")
 		return nil, false
 	}
 
 	// 如果设置了 autoExpire，且已过期，则认为不可用（并让调用者触发重建）
 	if s.autoExpire > 0 && time.Since(s.created) > time.Duration(s.autoExpire)*time.Second {
+		s.setTrigger(muxTriggerExpired)
 		return nil, false
 	}
 
@@ -124,7 +178,7 @@ func (s *streamMakerContainer) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.maker != nil {
-		err := s.maker.Close()
+		err := closeMakerWithReason(s.maker, muxCloseActive)
 		s.maker = nil
 		return err
 	}

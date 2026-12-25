@@ -45,6 +45,11 @@ tcpmux_metric_slots: 10
 | tcp_retransmitted_bytes_total | Counter | 同一连接连续有效读数的增量，首次采样建立基线。首次之前和关闭前最后一次采样以后的重传未计入 |
 | last_sample_seconds | Gauge | 最近成功采样的 Unix 秒，汇总取已有成功记录中最早值 |
 | sample_errors_total | Counter | 额外标签 reason 为 read 或 unsupported |
+| session_closes_total | Counter | 底层 TCPMux 会话关闭次数，额外标签 reason 为有限关闭原因（如 active_close、expired、keepalive_timeout、open_error、write_timeout、conn_reset、peer_eof、goaway、io_error、protocol_error、unknown） |
+| redial_total | Counter | 拨出槽运行期重拨次数，标签 tunnel、slot、result（success/error）、reason（成功时为触发原因，失败时为有限错误分类） |
+| redial_duration_seconds | Histogram | 拨出槽单次重拨耗时（秒），标签 tunnel、slot、result |
+
+Linux 下 `tcp_mux` 隧道底层连接默认设置 `TCP_NOTSENT_LOWAT = 131072`（128 KiB），可在 `in_proto_cfg` / `out_proto_cfg` 中通过 `notsent_lowat`（字节）覆盖；设为负数（如 `-1`）表示关闭并沿用系统默认。会话关闭日志和 Yamux 异常日志均绑定本地 `session_id`、拨出槽 `slot` / 代次 `gen` 以及关闭前 `TCP_INFO` 与最后读写进展，但不把地址或会话 ID 放入指标标签。
 
 积压及交付速率只在该组所有连接都支持且有效时输出。内核未提供的扩展字段保留空白。排查空图时同时查看 `up`、采样覆盖、抓取周期和当前过滤条件。历史累计序列在隧道更名或删除后可能保留至进程重启。
 
