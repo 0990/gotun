@@ -40,7 +40,8 @@ func readTCPNotsentLowat(t *testing.T, c net.Conn) int {
 	return val
 }
 
-func systemDefaultNotsentLowat(t *testing.T) int {
+// 部分内核在拨出端和接收端返回不同的默认值，分别用同方向的普通连接作对照。
+func systemDefaultNotsentLowat(t *testing.T) (dial, accept int) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -57,18 +58,18 @@ func systemDefaultNotsentLowat(t *testing.T) int {
 		t.Fatalf("accept: %v", err)
 	}
 	defer srv.Close()
-	return readTCPNotsentLowat(t, c)
+	return readTCPNotsentLowat(t, c), readTCPNotsentLowat(t, srv)
 }
 
 func TestTCPMuxNotsentLowatApplied(t *testing.T) {
-	sysDefault := systemDefaultNotsentLowat(t)
+	dialDefault, acceptDefault := systemDefaultNotsentLowat(t)
 
 	cases := []struct {
-		name     string
-		inCfg    string
-		outCfg   string
-		wantIn   int
-		wantOut  int
+		name    string
+		inCfg   string
+		outCfg  string
+		wantIn  int
+		wantOut int
 	}{
 		{
 			name:    "空配置默认128KiB",
@@ -95,8 +96,8 @@ func TestTCPMuxNotsentLowatApplied(t *testing.T) {
 			name:    "负数关闭沿用系统默认",
 			inCfg:   `{"notsent_lowat":-1}`,
 			outCfg:  `{"notsent_lowat":-1}`,
-			wantIn:  sysDefault,
-			wantOut: sysDefault,
+			wantIn:  acceptDefault,
+			wantOut: dialDefault,
 		},
 	}
 
@@ -154,7 +155,7 @@ func TestTCPMuxNotsentLowatApplied(t *testing.T) {
 }
 
 func TestPlainTCPDoesNotSetNotsentLowat(t *testing.T) {
-	sysDefault := systemDefaultNotsentLowat(t)
+	dialDefault, acceptDefault := systemDefaultNotsentLowat(t)
 
 	in, err := NewInputTCP("127.0.0.1:0", "", NewCommonCounter("in", "r"), NewCommonCounter("in", "w"))
 	if err != nil {
@@ -176,13 +177,13 @@ func TestPlainTCPDoesNotSetNotsentLowat(t *testing.T) {
 	}
 	defer cli.Close()
 
-	if got := readTCPNotsentLowat(t, cli.(*TCPConn)); got != sysDefault {
-		t.Fatalf("plain TCP dial lowat = %d, want system default %d", got, sysDefault)
+	if got := readTCPNotsentLowat(t, cli.(*TCPConn)); got != dialDefault {
+		t.Fatalf("plain TCP dial lowat = %d, want system default %d", got, dialDefault)
 	}
 	select {
 	case got := <-gotSrv:
-		if got != sysDefault {
-			t.Fatalf("plain TCP accept lowat = %d, want system default %d", got, sysDefault)
+		if got != acceptDefault {
+			t.Fatalf("plain TCP accept lowat = %d, want system default %d", got, acceptDefault)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("等待普通 TCP accept 超时")
