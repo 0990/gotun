@@ -18,8 +18,11 @@ type Manager struct {
 	lock      sync.RWMutex
 	tunDir    string
 	history   *probehistory.Store
-	relayMu   sync.RWMutex
-	relay     *relayConfig
+	relayMu     sync.RWMutex
+	relay       *relayConfig
+	eventMu     sync.RWMutex
+	eventSubs   map[uint64]chan ManagerEvent
+	eventNextID uint64
 }
 
 func NewManager(tunDir string) *Manager {
@@ -87,6 +90,13 @@ func (m *Manager) RemoveService(name string) error {
 		return err
 	}
 
+	var changed bool
+	defer func() {
+		if changed {
+			m.emitEvent(ManagerEvent{Kind: ManagerEventTunnelChanged})
+		}
+	}()
+
 	m.lock.Lock()
 	defer m.lock.Unlock()
 
@@ -99,6 +109,7 @@ func (m *Manager) RemoveService(name string) error {
 		return err
 	}
 	delete(m.services, name)
+	changed = true
 	return nil
 }
 
@@ -119,6 +130,13 @@ func (m *Manager) GetServiceByUUID(uuid string) (Service, bool) {
 }
 
 func (m *Manager) AddService(config Config, createFile bool) error {
+	var changed bool
+	defer func() {
+		if changed {
+			m.emitEvent(ManagerEvent{Kind: ManagerEventTunnelChanged})
+		}
+	}()
+
 	m.lock.Lock()
 	defer m.lock.Unlock()
 
@@ -145,10 +163,18 @@ func (m *Manager) AddService(config Config, createFile bool) error {
 	}
 
 	m.services[config.Name] = s
+	changed = true
 	return nil
 }
 
 func (m *Manager) ReplaceServiceByUUID(config Config) error {
+	var changed bool
+	defer func() {
+		if changed {
+			m.emitEvent(ManagerEvent{Kind: ManagerEventTunnelChanged})
+		}
+	}()
+
 	m.lock.Lock()
 	defer m.lock.Unlock()
 
@@ -168,7 +194,11 @@ func (m *Manager) ReplaceServiceByUUID(config Config) error {
 		}
 	}
 
-	return m.replaceServiceLocked(oldName, oldService, oldCfg, config)
+	if err := m.replaceServiceLocked(oldName, oldService, oldCfg, config); err != nil {
+		return err
+	}
+	changed = true
+	return nil
 }
 
 func (m *Manager) replaceServiceLocked(oldName string, oldService Service, oldCfg, config Config) error {
@@ -194,6 +224,13 @@ func (m *Manager) replaceServiceLocked(oldName string, oldService Service, oldCf
 }
 
 func (m *Manager) SetServiceDisabled(name string, disabled bool) error {
+	var changed bool
+	defer func() {
+		if changed {
+			m.emitEvent(ManagerEvent{Kind: ManagerEventTunnelChanged})
+		}
+	}()
+
 	m.lock.Lock()
 	defer m.lock.Unlock()
 
@@ -209,7 +246,11 @@ func (m *Manager) SetServiceDisabled(name string, disabled bool) error {
 
 	newCfg := oldCfg
 	newCfg.Disabled = disabled
-	return m.replaceServiceLocked(name, current, oldCfg, newCfg)
+	if err := m.replaceServiceLocked(name, current, oldCfg, newCfg); err != nil {
+		return err
+	}
+	changed = true
+	return nil
 }
 
 func (m *Manager) AllService() map[string]Service {
@@ -369,6 +410,13 @@ func (m *Manager) validateRouteLocked(cfg *RouteConfig, excludeUUID string) erro
 
 // AddRoute 新增智能路由入口
 func (m *Manager) AddRoute(cfg RouteConfig, createFile bool) error {
+	var changed bool
+	defer func() {
+		if changed {
+			m.emitEvent(ManagerEvent{Kind: ManagerEventRouteChanged})
+		}
+	}()
+
 	m.lock.Lock()
 	defer m.lock.Unlock()
 
@@ -424,11 +472,19 @@ func (m *Manager) AddRoute(cfg RouteConfig, createFile bool) error {
 	}
 
 	m.routes[cfg.Name] = svc
+	changed = true
 	return nil
 }
 
 // ReplaceRouteByUUID 按 UUID 替换智能路由入口（带回滚）
 func (m *Manager) ReplaceRouteByUUID(cfg RouteConfig) error {
+	var changed bool
+	defer func() {
+		if changed {
+			m.emitEvent(ManagerEvent{Kind: ManagerEventRouteChanged})
+		}
+	}()
+
 	m.lock.Lock()
 	defer m.lock.Unlock()
 
@@ -443,7 +499,11 @@ func (m *Manager) ReplaceRouteByUUID(cfg RouteConfig) error {
 	// 编辑入口时统一升级；兼容模式只用于加载和启停旧配置。
 	cfg.ProbeMode = RouteProbeFullPath
 
-	return m.replaceRouteLocked(oldName, oldSvc, cfg)
+	if err := m.replaceRouteLocked(oldName, oldSvc, cfg); err != nil {
+		return err
+	}
+	changed = true
+	return nil
 }
 
 func (m *Manager) replaceRouteLocked(oldName string, oldSvc *routeService, cfg RouteConfig) error {
@@ -475,6 +535,13 @@ func (m *Manager) replaceRouteLocked(oldName string, oldSvc *routeService, cfg R
 
 // SetRouteDisabled 启用/禁用智能路由入口
 func (m *Manager) SetRouteDisabled(name string, disabled bool) error {
+	var changed bool
+	defer func() {
+		if changed {
+			m.emitEvent(ManagerEvent{Kind: ManagerEventRouteChanged})
+		}
+	}()
+
 	m.lock.Lock()
 	defer m.lock.Unlock()
 
@@ -491,7 +558,11 @@ func (m *Manager) SetRouteDisabled(name string, disabled bool) error {
 	newCfg := oldCfg
 	newCfg.Disabled = disabled
 
-	return m.replaceRouteLocked(name, current, newCfg)
+	if err := m.replaceRouteLocked(name, current, newCfg); err != nil {
+		return err
+	}
+	changed = true
+	return nil
 }
 
 // RemoveRoute 删除智能路由入口
@@ -499,6 +570,13 @@ func (m *Manager) RemoveRoute(name string) error {
 	if err := routeFiles.Delete(m.tunDir, name); err != nil {
 		return err
 	}
+
+	var changed bool
+	defer func() {
+		if changed {
+			m.emitEvent(ManagerEvent{Kind: ManagerEventRouteChanged})
+		}
+	}()
 
 	m.lock.Lock()
 	defer m.lock.Unlock()
@@ -511,6 +589,7 @@ func (m *Manager) RemoveRoute(name string) error {
 		return err
 	}
 	delete(m.routes, name)
+	changed = true
 	return nil
 }
 

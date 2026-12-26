@@ -30,6 +30,7 @@ func routeToModel(rs tun.RouteService) model.Route {
 			noHealth = append(noHealth, name)
 		}
 	}
+	sort.Strings(noHealth)
 
 	return model.Route{
 		UUID:            cfg.UUID,
@@ -79,15 +80,24 @@ func modelToRoute(m *model.Route) tun.RouteConfig {
 	}
 }
 
+func listRecords(mgr *tun.Manager) []model.Route {
+	routes := mgr.AllRoute()
+	records := make([]model.Route, 0, len(routes))
+	for _, rs := range routes {
+		records = append(records, routeToModel(rs))
+	}
+	sort.Slice(records, func(i, j int) bool {
+		if records[i].CreatedAt != records[j].CreatedAt {
+			return records[i].CreatedAt > records[j].CreatedAt
+		}
+		return records[i].Name < records[j].Name
+	})
+	return records
+}
+
 func List(mgr *tun.Manager, version string) func(http.ResponseWriter, *http.Request) {
 	return response.ListHandler(version, func() []model.Route {
-		routes := mgr.AllRoute()
-		records := make([]model.Route, 0, len(routes))
-		for _, rs := range routes {
-			records = append(records, routeToModel(rs))
-		}
-		sort.Slice(records, func(i, j int) bool { return records[i].CreatedAt > records[j].CreatedAt })
-		return records
+		return listRecords(mgr)
 	})
 }
 

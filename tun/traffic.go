@@ -42,11 +42,11 @@ func (h *trafficHistory) start(at time.Time) {
 	h.lastUpload, h.lastDownload = h.upload.Load(), h.download.Load()
 }
 
-func (h *trafficHistory) sample(at time.Time) {
+func (h *trafficHistory) sample(at time.Time) (TrafficSample, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.lastAt.IsZero() || !at.After(h.lastAt) {
-		return
+		return TrafficSample{}, false
 	}
 	upload, download := h.upload.Load(), h.download.Load()
 	bitsPerBytePerSecond := 8 / at.Sub(h.lastAt).Seconds()
@@ -54,12 +54,14 @@ func (h *trafficHistory) sample(at time.Time) {
 		copy(h.samples, h.samples[1:])
 		h.samples = h.samples[:trafficSampleLimit-1]
 	}
-	h.samples = append(h.samples, TrafficSample{
+	s := TrafficSample{
 		AtMS:        at.UnixMilli(),
 		UploadBPS:   float64(upload-h.lastUpload) * bitsPerBytePerSecond,
 		DownloadBPS: float64(download-h.lastDownload) * bitsPerBytePerSecond,
-	})
+	}
+	h.samples = append(h.samples, s)
 	h.lastAt, h.lastUpload, h.lastDownload = at, upload, download
+	return s, true
 }
 
 func (h *trafficHistory) recent(sinceMS, untilMS int64) []TrafficSample {
@@ -117,13 +119,28 @@ func (m *Manager) RunTrafficSampler(ctx context.Context) {
 }
 
 func (m *Manager) sampleTraffic() {
-	m.lock.RLock()
-	defer m.lock.RUnlock()
 	at := time.Now()
+	samples := make(map[string]TrafficSample)
+
+	m.lock.RLock()
 	for _, svc := range m.services {
 		if source, ok := svc.(trafficSource); ok {
-			source.traffic().sample(at)
+			if s, ok := source.traffic().sample(at); ok {
+				samples[svc.Cfg().UUID] = s
+			}
 		}
+	}
+	m.lock.RUnlock()
+
+	if len(samples) > 0 {
+		m.emitEvent(ManagerEvent{
+			Kind: ManagerEventTrafficSampled,
+			TrafficDelta: &TrafficDelta{
+				SinceMS: at.Add(-trafficWindow).UnixMilli(),
+				UntilMS: at.UnixMilli(),
+				Samples: samples,
+			},
+		})
 	}
 }
 

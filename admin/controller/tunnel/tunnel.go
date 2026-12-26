@@ -20,19 +20,28 @@ import (
 	"github.com/0990/gotun/tun"
 )
 
+func listRecords(mgr *tun.Manager) []model.Tunnel {
+	services := mgr.AllService()
+	records := make([]model.Tunnel, 0, len(services))
+	for _, svc := range services {
+		record := Config2Model(svc.Cfg())
+		record.Status = svc.Status()
+		record.QualitySummary = model.QualitySummary(svc.QualitySummary())
+		record.BandwidthSummary = bandwidthSummaryToModel(svc.BandwidthSummary())
+		records = append(records, record)
+	}
+	sort.Slice(records, func(i, j int) bool {
+		if records[i].CreatedAt != records[j].CreatedAt {
+			return records[i].CreatedAt > records[j].CreatedAt
+		}
+		return records[i].Name < records[j].Name
+	})
+	return records
+}
+
 func List(mgr *tun.Manager, version string) func(http.ResponseWriter, *http.Request) {
 	return response.ListHandler(version, func() []model.Tunnel {
-		services := mgr.AllService()
-		records := make([]model.Tunnel, 0, len(services))
-		for _, svc := range services {
-			record := Config2Model(svc.Cfg())
-			record.Status = svc.Status()
-			record.QualitySummary = model.QualitySummary(svc.QualitySummary())
-			record.BandwidthSummary = bandwidthSummaryToModel(svc.BandwidthSummary())
-			records = append(records, record)
-		}
-		sort.Slice(records, func(i, j int) bool { return records[i].CreatedAt > records[j].CreatedAt })
-		return records
+		return listRecords(mgr)
 	})
 }
 

@@ -103,9 +103,13 @@
             <button class="g-tools-button" @click="toolsModal = true" aria-haspopup="dialog">
                 <g-icon name="activity"></g-icon>检测工具
             </button>
-            <button class="g-tools-button g-toolbar-refresh" @click="refreshTunnelList" :disabled="listLoading" aria-label="刷新列表" title="刷新列表">
-                <g-icon name="refresh"></g-icon>
-            </button>
+            <g-refresh-control
+                :auto="autoRefresh"
+                :state="streamState"
+                :loading="listLoading"
+                @refresh="refreshTunnelList"
+                @toggle="toggleAutoRefresh"
+            ></g-refresh-control>
         </g-list-toolbar>
         <section class="g-panel" aria-label="隧道列表">
             <g-list-feedback
@@ -154,7 +158,7 @@
                             <th>启用</th>
                         </tr>
                     </thead>
-                    <tbody>
+                    <tbody @pointerenter="beginTableInteraction" @pointerleave="endTableInteraction" @focusin="beginTableInteraction" @focusout="handleTableFocusOut">
                         <tr v-for="row in sortedRows" :key="row.name">
                             <td>
                                 <div class="g-name-cell">
@@ -204,7 +208,7 @@
                         </tr>
                     </tbody>
                 </table>
-                <div class="g-cards">
+                <div class="g-cards" @pointerenter="beginTableInteraction" @pointerleave="endTableInteraction" @focusin="beginTableInteraction" @focusout="handleTableFocusOut">
                     <article class="g-card" v-for="row in sortedRows" :key="row.name">
                         <div class="g-card-heading">
                             <span class="g-record-icon"><g-icon name="tunnel"></g-icon></span>
@@ -274,7 +278,7 @@
             ></g-list-footer>
         </section>
         <p class="g-page-note">
-            <g-icon name="info"></g-icon>Echo 指标和探测图均显示近 5 分钟，每格 10 秒，共 30 格。网速按入口到出口为上传、出口到入口为下载，每 10 秒采样；默认统一刻度（平方根比例）便于横向对比，可在表头切换独立刻度或按近 5 分钟峰值排序。点击「刷新列表」查看最新数据。
+            <g-icon name="info"></g-icon>Echo 指标和探测图均显示近 5 分钟，每格 10 秒，共 30 格。网速按入口到出口为上传、出口到入口为下载，每 10 秒采样；默认统一刻度（平方根比例）便于横向对比，可在表头切换独立刻度或按近 5 分钟峰值排序。可点击右上角刷新或切换为「自动」实时推送更新。
         </p>
         <g-probe-history :target="historyTarget" @close="historyTarget = null"></g-probe-history>
         <i-modal v-model="toolsModal" title="检测工具" :width="560" class-name="g-dialog" footer-hide>
@@ -372,8 +376,11 @@ function niceTrafficScale(peak) {
 
 module.exports = {
     endpoint: "/api/tunnel",
-    mixins: [window.GotunUI.list, window.GotunUI.probeOverview],
+    mixins: [window.GotunUI.list, window.GotunUI.probeOverview, window.GotunUI.liveStream],
     probeOverviewEndpoint: "/api/tunnel/probe_overview",
+    liveStreamEndpoint: "/api/tunnel/stream",
+    liveStreamStorageKey: "gotun.tunnel.autoRefresh",
+    liveStreamEvents: ["snapshot", "tunnels", "probe", "traffic_append"],
     components: {
         "g-probe-history": httpVueLoader("/render?path=/shared/probe_history"),
         "g-probe-overview": httpVueLoader("/render?path=/shared/probe_overview"),
@@ -416,6 +423,8 @@ module.exports = {
             trafficRequestId: 0,
             trafficScaleMode: readStoredOption(trafficScaleKey, ["shared", "individual"], "shared"),
             trafficSort: readStoredOption(trafficSortKey, ["default", "desc", "asc"], "default"),
+            tableInteracting: false,
+            frozenRowOrder: [],
         };
     },
     props: ["page"],
@@ -463,6 +472,18 @@ module.exports = {
         },
         sortedRows() {
             if (this.trafficSort === "default") return this.filteredRows;
+            if (this.tableInteracting && this.frozenRowOrder.length) {
+                const order = new Map();
+                this.frozenRowOrder.forEach((key, index) => order.set(key, index));
+                return this.filteredRows
+                    .map((row, index) => ({
+                        row,
+                        index,
+                        rank: order.has(row.uuid || row.name) ? order.get(row.uuid || row.name) : Number.MAX_SAFE_INTEGER,
+                    }))
+                    .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.index - b.index))
+                    .map(item => item.row);
+            }
             const direction = this.trafficSort === "desc" ? -1 : 1;
             return this.filteredRows
                 .map((row, index) => ({ row, index, metrics: this.trafficRowMetrics(row) }))
@@ -566,7 +587,117 @@ module.exports = {
         },
         cycleTrafficSort() {
             const order = ["default", "desc", "asc"];
+            this.frozenRowOrder = [];
             this.trafficSort = order[(order.indexOf(this.trafficSort) + 1) % order.length];
+        },
+        beginTableInteraction() {
+            if (this.tableInteracting) return;
+            this.tableInteracting = true;
+            if (this.trafficSort !== "default") {
+                this.frozenRowOrder = this.sortedRows.map(row => row.uuid || row.name);
+            }
+        },
+        endTableInteraction() {
+            this.tableInteracting = false;
+            this.frozenRowOrder = [];
+        },
+        handleTableFocusOut(event) {
+            if (!event.currentTarget.contains(event.relatedTarget)) {
+                this.endTableInteraction();
+            }
+        },
+        applyTunnelListPayload(payload) {
+            if (!payload) return;
+            const rows = (payload.list || []).map(item => this.normalizeTunnelRow(Object.assign({}, item)));
+            window.GotunUI.patchRowsInPlace(this, this.main_data, rows, "uuid");
+            if (payload.pagination) {
+                this.pageTotal = payload.pagination.total_nums;
+                this.pageSize = payload.pagination.page_size;
+            }
+            if (payload.version) {
+                window.dispatchEvent(new CustomEvent("gotun-version", { detail: payload.version }));
+            }
+            // 同步清理已禁用或已删除隧道的本地网速缓存。
+            if (this.trafficOverview && this.trafficOverview.tunnels) {
+                const activeUUIDs = new Set(rows.filter(r => !r.disabled).map(r => r.uuid));
+                let pruned = false;
+                const nextTunnels = {};
+                Object.keys(this.trafficOverview.tunnels).forEach(uuid => {
+                    if (activeUUIDs.has(uuid)) {
+                        nextTunnels[uuid] = this.trafficOverview.tunnels[uuid];
+                    } else {
+                        pruned = true;
+                    }
+                });
+                if (pruned) {
+                    this.trafficOverview = {
+                        since_ms: this.trafficOverview.since_ms,
+                        until_ms: this.trafficOverview.until_ms,
+                        tunnels: nextTunnels,
+                    };
+                }
+            }
+            this.listError = "";
+            this.listLoading = false;
+        },
+        applyTrafficDelta(delta) {
+            if (!delta) return;
+            const sinceMS = delta.since_ms;
+            const untilMS = delta.until_ms;
+            const incoming = delta.samples || {};
+            const currentTunnels = (this.trafficOverview && this.trafficOverview.tunnels) || {};
+            const nextTunnels = {};
+            const uuids = new Set([...Object.keys(currentTunnels), ...Object.keys(incoming)]);
+            uuids.forEach(uuid => {
+                const existing = currentTunnels[uuid] || [];
+                const fresh = incoming[uuid];
+                const trimmed = existing.filter(s => s.at_ms >= sinceMS && (!fresh || s.at_ms !== fresh.at_ms));
+                if (fresh) {
+                    trimmed.push(fresh);
+                    if (trimmed.length > 30) trimmed.splice(0, trimmed.length - 30);
+                }
+                if (trimmed.length > 0) {
+                    nextTunnels[uuid] = trimmed;
+                }
+            });
+            this.trafficOverview = {
+                since_ms: sinceMS,
+                until_ms: untilMS,
+                tunnels: nextTunnels,
+            };
+            this.trafficUnavailable = false;
+        },
+        onLiveStreamEvent(eventName, payload) {
+            if (!payload) return;
+            if (eventName === "snapshot") {
+                if (payload.tunnels) this.applyTunnelListPayload(payload.tunnels);
+                this.probeOverviewError = !!payload.probe_error;
+                if (!payload.probe_error && payload.probe) {
+                    this.probeOverview = payload.probe;
+                }
+                if (payload.traffic) {
+                    this.trafficOverview = payload.traffic;
+                    this.trafficUnavailable = false;
+                }
+                if (payload.version) {
+                    window.dispatchEvent(new CustomEvent("gotun-version", { detail: payload.version }));
+                }
+                return;
+            }
+            if (eventName === "tunnels") {
+                this.applyTunnelListPayload(payload);
+                return;
+            }
+            if (eventName === "probe") {
+                this.probeOverviewError = !!payload.error;
+                if (!payload.error && payload.overview) {
+                    this.probeOverview = payload.overview;
+                }
+                return;
+            }
+            if (eventName === "traffic_append") {
+                this.applyTrafficDelta(payload);
+            }
         },
         async loadTraffic(force = false) {
             if (this.trafficPending && !force) return;
@@ -584,8 +715,9 @@ module.exports = {
                 if (requestId === this.trafficRequestId) this.trafficPending = false;
             }
         },
-        // 服务异步启动，延迟刷新避免抓到中间态。
+        // 服务异步启动，延迟刷新避免抓到中间态。自动推送在线时由服务端事件主动同步，避免重复请求。
         refreshListDelayed() {
+            if (this.autoRefresh && this.streamState === "live") return;
             clearTimeout(this.listRefreshTimer);
             this.listRefreshTimer = setTimeout(() => {
                 this.listRefreshTimer = null;
@@ -1165,11 +1297,14 @@ module.exports = {
     },
     created: function () {
         window.addEventListener("resize", this.handleMTRWindowResize);
-        this.loadTraffic();
-        // 覆盖从 新建/编辑 页返回的场景：后端异步启动 Service，延迟刷新避免抓到启动中间态
-        this.refreshListDelayed();
+        if (!this.autoRefresh) {
+            this.loadTraffic();
+            // 覆盖从 新建/编辑 页返回的场景：后端异步启动 Service，延迟刷新避免抓到启动中间态
+            this.refreshListDelayed();
+        }
     },
     beforeRouteLeave: function (to, from, next) {
+        this.closeLiveStream();
         this.stopProbeLoop();
         this.closeMTRSource();
         next();

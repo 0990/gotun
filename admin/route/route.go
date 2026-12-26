@@ -86,6 +86,7 @@ func Register(assets embed.FS, listen string, mgr *tun.Manager, svcMgr *service.
 	protected("/api/tunnel/probe_history", tunnel.ProbeHistory(mgr))
 	protected("GET /api/tunnel/probe_overview", tunnel.ProbeOverview(mgr))
 	protected("GET /api/tunnel/traffic_overview", tunnel.TrafficOverview(mgr))
+	protected("GET /api/tunnel/stream", tunnel.Stream(mgr, version))
 	protected("/api/tunnel/bandwidth", tunnel.Bandwidth(mgr))
 	protected("/api/tunnel/mtr/stream", tunnel.MTRStream(mgr))
 
@@ -96,6 +97,7 @@ func Register(assets embed.FS, listen string, mgr *tun.Manager, svcMgr *service.
 	protected("/api/route_input/set_disabled", routectl.SetDisabled(mgr))
 	protected("/api/route_input/switch_log", routectl.SwitchLog(mgr))
 	protected("GET /api/route_input/probe_overview", routectl.ProbeOverview(mgr))
+	protected("GET /api/route_input/stream", routectl.Stream(mgr, version))
 
 	// Route tag service（内置服务实例）
 	protected("/api/service/list", svcctl.List(svcMgr, version))

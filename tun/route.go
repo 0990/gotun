@@ -95,6 +95,9 @@ func (s *routeService) watchSwitch() {
 			if cur != last {
 				s.switchLog.record(last, cur)
 				last = cur
+				if s.mgr != nil {
+					s.mgr.emitEvent(ManagerEvent{Kind: ManagerEventRouteChanged})
+				}
 			}
 		}
 	}

@@ -8,9 +8,13 @@
         <g-list-toolbar v-model="searchText" :filter.sync="statusFilter" :counts="listCounts">
             <g-probe-legend slot="legend"></g-probe-legend>
             <button class="g-tools-button" @click="policyModal = true" aria-haspopup="dialog">切换规则</button>
-            <button class="g-tools-button g-toolbar-refresh" @click="refreshProbeList" :disabled="listLoading" aria-label="刷新列表" title="刷新列表">
-                <g-icon name="refresh"></g-icon>
-            </button>
+            <g-refresh-control
+                :auto="autoRefresh"
+                :state="streamState"
+                :loading="listLoading"
+                @refresh="refreshProbeList"
+                @toggle="toggleAutoRefresh"
+            ></g-refresh-control>
         </g-list-toolbar>
         <section class="g-panel" aria-label="智能路由 · 入口列表">
             <g-list-feedback
@@ -140,7 +144,7 @@
                 @change="invokeChangePage"
             ></g-list-footer>
         </section>
-        <p class="g-page-note"><g-icon name="info"></g-icon>搜索与状态统计针对当前已加载列表。</p>
+        <p class="g-page-note"><g-icon name="info"></g-icon>搜索与状态统计针对当前已加载列表，可点击右上角刷新或切换为「自动」实时推送更新。</p>
         <g-probe-history :target="historyTarget" @close="historyTarget = null"></g-probe-history>
         <i-modal v-model="policyModal" title="切换规则" :width="580" class-name="g-dialog" footer-hide>
             <div class="g-route-policy-rules">
@@ -274,8 +278,11 @@
 <script type="text/javascript">
 module.exports = {
     endpoint: "/api/route_input",
-    mixins: [window.GotunUI.routeList, window.GotunUI.probeOverview],
+    mixins: [window.GotunUI.routeList, window.GotunUI.probeOverview, window.GotunUI.liveStream],
     probeOverviewEndpoint: "/api/route_input/probe_overview",
+    liveStreamEndpoint: "/api/route_input/stream",
+    liveStreamStorageKey: "gotun.routeInput.autoRefresh",
+    liveStreamEvents: ["snapshot", "routes", "probe"],
     components: {
         "g-route-advice": httpVueLoader("/render?path=/shared/route_advice"),
         "g-probe-history": httpVueLoader("/render?path=/shared/probe_history"),
@@ -306,6 +313,52 @@ module.exports = {
         },
     },
     methods: {
+        applyRouteListPayload(payload) {
+            if (!payload) return;
+            const rows = (payload.list || []).map(row =>
+                Object.assign({}, row, { disabled: !!row.disabled, member_health: row.member_health || {} }),
+            );
+            window.GotunUI.patchRowsInPlace(this, this.main_data, rows, "uuid");
+            if (payload.pagination) {
+                this.pageTotal = payload.pagination.total_nums;
+                this.pageSize = payload.pagination.page_size;
+            }
+            if (Array.isArray(payload.tunnel_options)) {
+                this.tunnelOptions = payload.tunnel_options;
+            }
+            if (payload.version) {
+                window.dispatchEvent(new CustomEvent("gotun-version", { detail: payload.version }));
+            }
+            this.listError = "";
+            this.listLoading = false;
+        },
+        onLiveStreamEvent(eventName, payload) {
+            if (!payload) return;
+            if (eventName === "snapshot") {
+                if (payload.routes) this.applyRouteListPayload(payload.routes);
+                if (Array.isArray(payload.tunnel_options)) {
+                    this.tunnelOptions = payload.tunnel_options;
+                }
+                this.probeOverviewError = !!payload.probe_error;
+                if (!payload.probe_error && payload.probe) {
+                    this.probeOverview = payload.probe;
+                }
+                if (payload.version) {
+                    window.dispatchEvent(new CustomEvent("gotun-version", { detail: payload.version }));
+                }
+                return;
+            }
+            if (eventName === "routes") {
+                this.applyRouteListPayload(payload);
+                return;
+            }
+            if (eventName === "probe") {
+                this.probeOverviewError = !!payload.error;
+                if (!payload.error && payload.overview) {
+                    this.probeOverview = payload.overview;
+                }
+            }
+        },
         invokeAdvice(row) {
             // 从编辑弹窗打开时只读取已保存的入口，保留尚未提交的表单。
             this.adviceTarget = this.main_data.find(item => item.uuid === row.uuid) || row;

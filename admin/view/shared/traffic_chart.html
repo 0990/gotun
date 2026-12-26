@@ -75,7 +75,7 @@ module.exports = {
         scaleMode: { type: String, default: "individual" },
     },
     data() {
-        return { selectedAt: null, keyboard: false };
+        return { selectedAt: null, keyboard: false, drawFrame: 0 };
     },
     computed: {
         latest() {
@@ -120,20 +120,33 @@ module.exports = {
             this.clearSelection();
             this.$nextTick(this.observePlot);
         },
-        overview() { this.$nextTick(this.drawChart); },
-        samples() { this.$nextTick(this.drawChart); },
-        scale() { this.$nextTick(this.drawChart); },
-        isSharedScale() { this.$nextTick(this.drawChart); },
-        selectedAt() { this.$nextTick(this.drawChart); },
+        overview() { this.scheduleDraw(); },
+        samples() { this.scheduleDraw(); },
+        scale() { this.scheduleDraw(); },
+        isSharedScale() { this.scheduleDraw(); },
+        selectedAt() { this.scheduleDraw(); },
     },
     mounted() {
-        this.resizeObserver = new ResizeObserver(this.drawChart);
+        this.resizeObserver = new ResizeObserver(this.scheduleDraw);
         this.observePlot();
     },
     beforeDestroy() {
+        if (this.drawFrame) {
+            const cancel = window.cancelAnimationFrame || clearTimeout;
+            cancel(this.drawFrame);
+            this.drawFrame = 0;
+        }
         this.resizeObserver.disconnect();
     },
     methods: {
+        scheduleDraw() {
+            if (this.drawFrame) return;
+            const raf = window.requestAnimationFrame || (fn => setTimeout(fn, 0));
+            this.drawFrame = raf(() => {
+                this.drawFrame = 0;
+                this.drawChart();
+            });
+        },
         speedTier(bps) {
             if (bps >= 10000000) return "burst";
             if (bps >= 1000000) return "fast";

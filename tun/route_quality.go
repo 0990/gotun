@@ -70,6 +70,9 @@ func (q *routeQualityMonitor) chooseLocked(name, reason string, now time.Time) {
 		q.recordLinkSwitch(name, reason, now)
 	}
 	q.current, q.lastSwitch = name, now
+	if q.mgr != nil {
+		q.mgr.emitEvent(ManagerEvent{Kind: ManagerEventRouteChanged})
+	}
 }
 
 func containsMember(names []string, name string) bool {

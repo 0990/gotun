@@ -30,7 +30,7 @@
                     role="group" tabindex="0" :aria-label="name + ' ' + track.label + '，方向键查看时段'"
                     @pointermove="pointAt($event)" @pointerleave="clearPointer" @click="pointAt($event)"
                     @focus="focusTrack" @keydown.left.prevent="moveBucket(-1)" @keydown.right.prevent="moveBucket(1)"
-                    @keydown.esc="activeIndex = -1">
+                    @keydown.esc="activeAtMS = null">
                     <template v-if="track.kind === 'selection'">
                         <span v-for="band in memberBands" :key="band.key" class="g-probe-member-band" :class="band.color" :style="band.style">{{ band.label }}</span>
                     </template>
@@ -114,9 +114,14 @@ module.exports = {
         fullPath: { type: Boolean, default: true },
     },
     data: function () {
-        return { activeIndex: -1, keyboard: false, activeTrack: null };
+        return { activeAtMS: null, keyboard: false, activeTrack: null };
     },
     computed: {
+        activeIndex() {
+            if (this.activeAtMS == null || !this.overview || !this.bucketCount) return -1;
+            const index = Math.round((this.activeAtMS - this.overview.since_ms) / this.overview.step_ms);
+            return index >= 0 && index < this.bucketCount ? index : -1;
+        },
         bucketCount() {
             if (!this.overview) return 0;
             const { since_ms, until_ms, step_ms } = this.overview;
@@ -270,7 +275,9 @@ module.exports = {
             return Math.max(0, Math.min(100, (at - start) / (end - start) * 100));
         },
         selectBucket: function (index, keyboard) {
-            this.activeIndex = Math.max(0, Math.min(this.bucketCount - 1, index));
+            if (!this.overview || !this.bucketCount) return;
+            const clamped = Math.max(0, Math.min(this.bucketCount - 1, index));
+            this.activeAtMS = this.overview.since_ms + clamped * this.overview.step_ms;
             this.keyboard = keyboard;
         },
         focusTrack: function (event) {
@@ -288,14 +295,14 @@ module.exports = {
             this.selectBucket(this.activeIndex < 0 ? this.bucketCount - 1 : this.activeIndex + step, true);
         },
         clearPointer: function (event) {
-            if (event.pointerType !== "touch" && !this.keyboard) this.activeIndex = -1;
+            if (event.pointerType !== "touch" && !this.keyboard) this.activeAtMS = null;
         },
         clearFocus: function (event) {
-            if (!this.$el.contains(event.relatedTarget)) this.activeIndex = -1;
+            if (!this.$el.contains(event.relatedTarget)) this.activeAtMS = null;
         },
         dismissDetails: function () {
             if (this.activeTrack) this.activeTrack.focus({ preventScroll: true });
-            this.activeIndex = -1;
+            this.activeAtMS = null;
         },
     },
 };

@@ -226,6 +226,41 @@
                     <button class="g-btn-link" @click="$emit('retry')">重试探测图</button>
                 </div>`,
         },
+        "g-refresh-control": {
+            props: {
+                auto: Boolean,
+                state: { type: String, default: "idle" },
+                loading: Boolean,
+            },
+            computed: {
+                isReconnecting: function () {
+                    return this.auto && (this.state === "connecting" || this.state === "reconnecting");
+                },
+                modeLabel: function () {
+                    if (!this.auto) return "手动";
+                    return this.isReconnecting ? "重连" : "自动";
+                },
+                modeTitle: function () {
+                    if (!this.auto) return "当前为手动刷新，点击切换为自动实时推送（有变化时静默更新）";
+                    if (this.state === "live") return "已连接自动实时推送（有变化时静默更新），点击切回手动";
+                    if (this.state === "connecting") return "正在建立实时推送连接，点击切回手动";
+                    return "实时推送重连中，点击切回手动";
+                },
+            },
+            template: `
+                <div class="g-refresh-control" :class="{ 'is-auto': auto, 'is-live': auto && state === 'live', 'is-reconnecting': isReconnecting }">
+                    <button type="button" class="g-refresh-now" @click="$emit('refresh')" :disabled="loading"
+                        :aria-label="auto ? '立即校准数据' : '刷新列表'" :title="auto ? '立即校准最新数据' : '刷新列表'">
+                        <g-icon name="refresh"></g-icon>
+                    </button>
+                    <button type="button" class="g-refresh-mode" role="switch" :aria-checked="auto ? 'true' : 'false'"
+                        :aria-label="auto ? '自动实时更新已开启，点击切换为手动' : '手动刷新模式，点击切换为自动实时更新'"
+                        :title="modeTitle" @click="$emit('toggle')">
+                        <span class="g-refresh-dot" aria-hidden="true"></span>
+                        <span class="g-refresh-label">{{ modeLabel }}</span>
+                    </button>
+                </div>`,
+        },
     };
     // 子组件局部注册，避免依赖启动包是否暴露全局 Vue。
     Object.keys(components).forEach(function (name) {
@@ -349,9 +384,14 @@
                         if (requestId !== this.listRequestId) return;
                         if (response.data.code !== 200) throw new Error(response.data.msg || "列表加载失败");
                         const payload = response.data.data;
-                        this.main_data = (payload.list || []).map(
+                        const nextRows = (payload.list || []).map(
                             normalize || ((row) => Object.assign(row, { disabled: !!row.disabled })),
                         );
+                        if (this.main_data.length) {
+                            patchRowsInPlace(this, this.main_data, nextRows, "uuid");
+                        } else {
+                            this.main_data = nextRows;
+                        }
                         this.pageTotal = payload.pagination.total_nums;
                         this.pageSize = payload.pagination.page_size;
                         if (payload.version)
@@ -454,10 +494,12 @@
             return { tunnelOptions: [] };
         },
         created() {
-            this.tableData();
-            this.axios.post("/api/tunnel/list", {}).then(({ data }) => {
-                if (data.code === 200) this.tunnelOptions = (data.data.list || []).map(t => t.name);
-            }).catch(this.showError);
+            if (!this.autoRefresh) {
+                this.tableData();
+                this.axios.post("/api/tunnel/list", {}).then(({ data }) => {
+                    if (data.code === 200) this.tunnelOptions = (data.data.list || []).map(t => t.name);
+                }).catch(this.showError);
+            }
         },
         methods: {
             invokeSwitchLog(row) {
@@ -470,7 +512,9 @@
             return { probeOverview: null, probeOverviewError: false, probeOverviewPending: false, probeOverviewRequestId: 0 };
         },
         created: function () {
-            this.loadProbeOverview();
+            if (!this.autoRefresh) {
+                this.loadProbeOverview();
+            }
         },
         beforeDestroy: function () {
             this.probeOverviewRequestId++;
@@ -498,5 +542,218 @@
             },
         },
     };
-    global.GotunUI = { base, list, editableList, routeList, components, probeOverview };
+    function readAutoRefreshPreference(key) {
+        if (!key) return false;
+        try {
+            return global.localStorage.getItem(key) === "true";
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function writeAutoRefreshPreference(key, enabled) {
+        if (!key) return;
+        try {
+            global.localStorage.setItem(key, enabled ? "true" : "false");
+        } catch (_) {
+            // 本地存储不可用时仅在当前会话生效。
+        }
+    }
+
+    function sameValue(a, b) {
+        if (a === b) return true;
+        if (a == null || b == null || typeof a !== "object" || typeof b !== "object") return false;
+        return JSON.stringify(a) === JSON.stringify(b);
+    }
+
+    // 就地合并行数组：保留已有行对象引用，仅更新变更字段，避免整行重渲染与菜单闪烁。
+    function patchRowsInPlace(vm, target, nextRows, keyField) {
+        const keyOf = (row) => (row && (row[keyField] || row.name)) || "";
+        const existingByKey = new Map();
+        for (let i = 0; i < target.length; i++) {
+            existingByKey.set(keyOf(target[i]), target[i]);
+        }
+        const ordered = [];
+        let orderChanged = target.length !== nextRows.length;
+        for (let i = 0; i < nextRows.length; i++) {
+            const incoming = nextRows[i];
+            const key = keyOf(incoming);
+            const current = existingByKey.get(key);
+            if (!current) {
+                ordered.push(incoming);
+                orderChanged = true;
+                continue;
+            }
+            if (!orderChanged && keyOf(target[i]) !== key) {
+                orderChanged = true;
+            }
+            const nextKeys = Object.keys(incoming);
+            for (let j = 0; j < nextKeys.length; j++) {
+                const k = nextKeys[j];
+                if (!sameValue(current[k], incoming[k])) {
+                    vm.$set(current, k, incoming[k]);
+                }
+            }
+            const oldKeys = Object.keys(current);
+            for (let j = 0; j < oldKeys.length; j++) {
+                const k = oldKeys[j];
+                if (!Object.prototype.hasOwnProperty.call(incoming, k)) {
+                    vm.$delete(current, k);
+                }
+            }
+            ordered.push(current);
+        }
+        if (orderChanged) {
+            target.splice(0, target.length, ...ordered);
+        }
+    }
+
+    const liveStream = {
+        data: function () {
+            return {
+                autoRefresh: readAutoRefreshPreference(this.$options.liveStreamStorageKey),
+                streamState: "idle",
+                streamSource: null,
+                streamReconnectTimer: null,
+                streamRetryAttempt: 0,
+                streamDestroyed: false,
+            };
+        },
+        created: function () {
+            this._onStreamVisibilityChange = () => this.handleStreamVisibilityChange();
+            document.addEventListener("visibilitychange", this._onStreamVisibilityChange);
+            if (this.autoRefresh) {
+                this.openLiveStream();
+            }
+        },
+        beforeDestroy: function () {
+            this.streamDestroyed = true;
+            if (this._onStreamVisibilityChange) {
+                document.removeEventListener("visibilitychange", this._onStreamVisibilityChange);
+                this._onStreamVisibilityChange = null;
+            }
+            this.closeLiveStream();
+        },
+        methods: {
+            toggleAutoRefresh: function () {
+                this.autoRefresh = !this.autoRefresh;
+                writeAutoRefreshPreference(this.$options.liveStreamStorageKey, this.autoRefresh);
+                if (this.autoRefresh) {
+                    this.streamRetryAttempt = 0;
+                    this.openLiveStream();
+                } else {
+                    this.closeLiveStream();
+                }
+            },
+            openLiveStream: function () {
+                if (this.streamDestroyed || !this.autoRefresh || document.hidden) return;
+                const endpoint = this.$options.liveStreamEndpoint;
+                if (!endpoint || typeof global.EventSource !== "function") return;
+
+                this.clearStreamReconnect();
+                if (this.streamSource) {
+                    this.streamSource.close();
+                    this.streamSource = null;
+                }
+
+                this.streamState = this.streamRetryAttempt > 0 ? "reconnecting" : "connecting";
+                const source = new global.EventSource(endpoint);
+                this.streamSource = source;
+
+                source.onopen = () => {
+                    if (this.streamSource !== source) return;
+                    this.streamState = "live";
+                    this.streamRetryAttempt = 0;
+                };
+
+                const events = this.$options.liveStreamEvents || ["snapshot"];
+                events.forEach((eventName) => {
+                    source.addEventListener(eventName, (event) => {
+                        if (this.streamSource !== source || !event || !event.data) return;
+                        this.streamState = "live";
+                        this.streamRetryAttempt = 0;
+                        try {
+                            const payload = JSON.parse(event.data);
+                            if (typeof this.onLiveStreamEvent === "function") {
+                                this.onLiveStreamEvent(eventName, payload);
+                            }
+                        } catch (_) {
+                            // 忽略异常帧，等待后续正常事件。
+                        }
+                    });
+                });
+
+                source.onerror = () => {
+                    if (this.streamSource !== source) return;
+                    source.close();
+                    this.streamSource = null;
+                    if (this.streamDestroyed || !this.autoRefresh || document.hidden) {
+                        this.streamState = "idle";
+                        return;
+                    }
+                    this.streamState = "reconnecting";
+                    this.verifyStreamSessionAndReconnect();
+                };
+            },
+            verifyStreamSessionAndReconnect: function () {
+                const scheduleNext = () => {
+                    if (this.streamDestroyed || !this.autoRefresh || document.hidden) return;
+                    const delay = Math.min(15000, 2000 * Math.pow(2, this.streamRetryAttempt));
+                    this.streamRetryAttempt = Math.min(this.streamRetryAttempt + 1, 4);
+                    this.clearStreamReconnect();
+                    this.streamReconnectTimer = setTimeout(() => {
+                        this.streamReconnectTimer = null;
+                        this.openLiveStream();
+                    }, delay);
+                };
+
+                if (!this.axios) {
+                    scheduleNext();
+                    return;
+                }
+                this.axios
+                    .get("/api/auth/session", { timeout: 5000 })
+                    .then((response) => {
+                        const payload = response.data && response.data.data ? response.data.data : {};
+                        if (payload.authenticated === false) {
+                            this.closeLiveStream();
+                            if (!global.__gotunAuthRedirecting) {
+                                global.__gotunAuthRedirecting = true;
+                                global.location.replace("/login");
+                            }
+                            return;
+                        }
+                        scheduleNext();
+                    })
+                    .catch(() => {
+                        scheduleNext();
+                    });
+            },
+            handleStreamVisibilityChange: function () {
+                if (!this.autoRefresh || this.streamDestroyed) return;
+                if (document.hidden) {
+                    this.closeLiveStream();
+                } else if (!this.streamSource) {
+                    this.streamRetryAttempt = 0;
+                    this.openLiveStream();
+                }
+            },
+            clearStreamReconnect: function () {
+                if (this.streamReconnectTimer) {
+                    clearTimeout(this.streamReconnectTimer);
+                    this.streamReconnectTimer = null;
+                }
+            },
+            closeLiveStream: function () {
+                this.clearStreamReconnect();
+                if (this.streamSource) {
+                    this.streamSource.close();
+                    this.streamSource = null;
+                }
+                this.streamState = "idle";
+            },
+        },
+    };
+
+    global.GotunUI = { base, list, editableList, routeList, components, probeOverview, liveStream, patchRowsInPlace };
 })(window);
