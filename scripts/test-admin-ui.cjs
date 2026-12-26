@@ -20,6 +20,7 @@ const tunnels = [
         mode: "default",
         input: "socks5x@0.0.0.0:1072",
         output: "tcp_mux@154.36.173.131:4000",
+        out_tcpmux: { current: 13, pool: { ready: 12, draining: 1, target: 10, business: 40, min: 2, max: 50 } },
         quality_summary: { status: "up", rtt_ms: 159, loss_pct: 0 },
         bandwidth_summary: { status: "disabled" },
         in_proto_cfg: "{}",
@@ -136,7 +137,10 @@ const server = http.createServer(async (req, res) => {
             if (url.pathname === "/api/tunnel/stream") {
                 res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
                 res.write("event: snapshot\ndata: " + JSON.stringify({ tunnels: { list: records.tunnel } }) + "\n\n");
-                const list = records.tunnel.map((row, i) => i ? row : { ...row, tags: ["推送标签"] });
+                const list = records.tunnel.map((row, i) => i ? row : {
+                    ...row, tags: ["推送标签"],
+                    out_tcpmux: { current: 7, pool: { ready: 7, draining: 0, target: 7, business: 26, min: 2, max: 50 } },
+                });
                 res.write("event: tunnels\ndata: " + JSON.stringify({ list }) + "\n\n");
                 return;
             }
@@ -335,7 +339,7 @@ const server = http.createServer(async (req, res) => {
             const component = url.searchParams.get("path");
             assert.match(
                 component,
-                /^\/(layout\/default|shared\/(probe_history|probe_overview|traffic_chart|route_advice|tunnel_form|tunnel_tags)|tunnel\/(list|create|edit)|route_input\/list|service\/list)$/,
+                /^\/(layout\/default|shared\/(probe_history|probe_overview|traffic_chart|route_advice|tunnel_form|tunnel_tags|tcpmux_count)|tunnel\/(list|create|edit)|route_input\/list|service\/list)$/,
             );
             file = path.join(root, "admin/view", component + ".html");
         } else if (url.pathname === "/login") file = path.join(root, "admin/view/login.html");
@@ -598,8 +602,25 @@ async function main() {
         assert.equal(await page.getByRole("button", { name: "退出登录", exact: true }).count(), 1);
         assert.equal(await page.locator(".g-desktop-table tbody tr").count(), 1, "隧道管理默认仅显示运行中");
         const desktopRows = page.locator(".g-tunnel-table tbody tr");
+        const mux = desktopRows.locator(".g-mux-count");
+        await mux.waitFor();
+        for (const width of [1280, 1440, 1920]) {
+            await page.setViewportSize({ width, height: 1050 });
+            const path = desktopRows.locator(".g-mux-path");
+            assert.ok((await path.locator(".g-mux-endpoint").last().boundingBox()).height <= 20, "协议和连接数应在同一行");
+            if (width === 1920) assert.ok((await path.boundingBox()).height <= 20, "宽屏下入口与出口应同一行");
+        }
+        await page.setViewportSize({ width: 1440, height: 1050 });
+        await mux.getByRole("button", { name: "TCP_MUX 当前连接数 13" }).hover();
+        const details = mux.getByRole("tooltip");
+        await details.waitFor();
+        assert.deepEqual(await details.locator("b").allTextContents(), ["13", "12", "1", "10", "40", "2～50"]);
+        await screenshot("desktop-mux-details");
+        await mux.locator("button").press("Escape");
+        await details.waitFor({ state: "hidden" });
         const tagFilter = name => tagBar.locator(".g-tag-filter").filter({ hasText: name });
         await page.getByRole("button", { name: "全部 3", exact: true }).click();
+        assert.equal(await mux.count(), 1, "非 TCPMux 隧道不显示连接数");
         await tagFilter("生产").click();
         assert.equal(await desktopRows.count(), 1);
         await tagFilter("香港").click();
@@ -953,6 +974,11 @@ async function main() {
         const cardProbes = page.locator(".g-card .g-card-probes").first();
         assert.equal(await cardProbes.locator(".g-probe-strip:visible").count(), 3);
         assert.equal(await cardProbes.locator(".g-probe-ticks:visible").count(), 1);
+        const cardMux = page.locator(".g-card-endpoint .g-mux-count");
+        await cardMux.locator("button").click();
+        await cardMux.getByRole("tooltip").waitFor();
+        await overflow();
+        await cardMux.locator("button").press("Escape");
         await screenshot("mobile");
         const mobileEditor = page.locator(".g-card .g-tag-editor");
         await page.locator(".g-card .g-tag-add").first().click();
@@ -1252,6 +1278,7 @@ async function main() {
         await page.locator(".g-refresh-mode").click();
         await page.locator(".g-refresh-control.is-live").waitFor();
         await page.locator(".g-tag-filter").filter({ hasText: "推送标签" }).waitFor();
+        await page.getByRole("button", { name: "TCP_MUX 当前连接数 7" }).waitFor();
         await page.locator(".g-refresh-mode").click();
         assert.equal(await page.locator(".g-refresh-mode").getAttribute("aria-checked"), "false");
         await page.route("**/api/auth/session", (route) =>

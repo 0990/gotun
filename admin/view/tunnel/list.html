@@ -46,6 +46,12 @@
 .g-tag-bar + .g-tunnel-table th { border-radius: 0 !important; }
 .g-tunnel-table .g-name-cell { align-items: flex-start; }
 .g-tunnel-table .g-record-icon { margin-top: 4px; }
+.g-mux-path { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 3px; font-size: 11.5px; }
+.g-mux-endpoint { display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; }
+@media (min-width: 1280px) and (max-width: 1540px) {
+    .g-tunnel-table td:first-child:has(.g-mux-path) { padding-inline: 10px 5px; }
+    .g-tunnel-table .g-name-cell:has(.g-mux-path) .g-record-icon { display: none; }
+}
 @media (max-width: 1279px) {
     .g-tag-bar { padding: 10px 12px; margin-bottom: 10px; background: white; border: 1px solid var(--g-line); border-radius: 10px; }
     .g-tag-filter { padding-inline: 9px; }
@@ -246,7 +252,17 @@
                                         <button class="g-name" :title="row.name" @click="invokeView(row)">
                                             {{ row.name }}
                                         </button>
-                                        <div class="g-subtext">
+                                        <div v-if="row.in_tcpmux || row.out_tcpmux" class="g-subtext g-mux-path">
+                                            <span class="g-mux-endpoint">
+                                                {{ endpointProto(row.input).toUpperCase() }}
+                                                <g-tcpmux-count v-if="row.in_tcpmux" :stats="row.in_tcpmux"></g-tcpmux-count>
+                                            </span>
+                                            <span class="g-mux-endpoint">
+                                                → {{ endpointProto(row.output).toUpperCase() }}
+                                                <g-tcpmux-count v-if="row.out_tcpmux" :stats="row.out_tcpmux"></g-tcpmux-count>
+                                            </span>
+                                        </div>
+                                        <div v-else class="g-subtext">
                                             {{ endpointProto(row.input).toUpperCase() }} →
                                             {{ endpointProto(row.output).toUpperCase() }}
                                         </div>
@@ -306,12 +322,14 @@
                             <div class="g-card-endpoint">
                                 <span class="g-endpoint-label">入口</span
                                 ><span class="g-proto">{{ endpointProto(row.input) }}</span
-                                ><span class="g-endpoint">{{ endpointAddr(row.input) }}</span>
+                                ><g-tcpmux-count v-if="row.in_tcpmux" :stats="row.in_tcpmux"></g-tcpmux-count>
+                                <span class="g-endpoint">{{ endpointAddr(row.input) }}</span>
                             </div>
                             <div class="g-card-endpoint">
                                 <span class="g-endpoint-label">出口</span
                                 ><span class="g-proto">{{ endpointProto(row.output) }}</span
-                                ><span class="g-endpoint">{{ endpointAddr(row.output) }}</span>
+                                ><g-tcpmux-count v-if="row.out_tcpmux" :stats="row.out_tcpmux"></g-tcpmux-count>
+                                <span class="g-endpoint">{{ endpointAddr(row.output) }}</span>
                             </div>
                         </div>
                         <div class="g-card-probes">
@@ -467,6 +485,7 @@ module.exports = {
         "g-probe-overview": httpVueLoader("/render?path=/shared/probe_overview"),
         "g-traffic-chart": httpVueLoader("/render?path=/shared/traffic_chart"),
         "g-tunnel-tags": httpVueLoader("/render?path=/shared/tunnel_tags"),
+        "g-tcpmux-count": httpVueLoader("/render?path=/shared/tcpmux_count"),
     },
     data: function () {
         return {
@@ -676,6 +695,8 @@ module.exports = {
                 item.bandwidth_status === "disabled" ? -1 : Number(Number(bandwidth.mbps ?? 0).toFixed(2));
             if (item.disabled) {
                 item.status = "disabled";
+                delete item.in_tcpmux;
+                delete item.out_tcpmux;
             }
             return item;
         },

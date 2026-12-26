@@ -26,6 +26,7 @@ func listRecords(mgr *tun.Manager) []model.Tunnel {
 	for _, svc := range services {
 		record := Config2Model(svc.Cfg())
 		record.Status = svc.Status()
+		record.InTCPMux, record.OutTCPMux = tun.TCPMuxConnections(svc)
 		record.QualitySummary = model.QualitySummary(svc.QualitySummary())
 		record.BandwidthSummary = bandwidthSummaryToModel(svc.BandwidthSummary())
 		records = append(records, record)

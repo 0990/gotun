@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -121,4 +122,73 @@ func TestTunnelStreamSnapshotAndChanges(t *testing.T) {
 			break
 		}
 	}
+}
+
+func TestTCPMuxConnectionsStream(t *testing.T) {
+	mgr := tun.NewManager(t.TempDir())
+	addr := reserveControllerTCPAddr(t)
+	cfg := tun.Config{Name: "mux-stream", Input: "tcp_mux@" + addr, Output: "tcp@127.0.0.1:1"}
+	if err := mgr.AddService(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	defer closeControllerService(t, mgr, cfg.Name)
+	srv := httptest.NewServer(newStreamHandler(mgr, "test", 20*time.Millisecond, time.Second, time.Minute))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	reader := bufio.NewReader(res.Body)
+	check := func(event string, want int) {
+		t.Helper()
+		for {
+			ev := readSSEEvent(t, reader)
+			if ev.name != event {
+				continue
+			}
+			raw := []byte(ev.data)
+			if event == "snapshot" {
+				var initial struct {
+					Tunnels json.RawMessage `json:"tunnels"`
+				}
+				if err := json.Unmarshal(raw, &initial); err != nil {
+					t.Fatal(err)
+				}
+				raw = initial.Tunnels
+			}
+			var payload struct {
+				List []struct {
+					In  *tun.TCPMuxStatus `json:"in_tcpmux"`
+					Out *tun.TCPMuxStatus `json:"out_tcpmux"`
+				} `json:"list"`
+			}
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if len(payload.List) != 1 || payload.List[0].In == nil || payload.List[0].In.Current != want || payload.List[0].In.Pool != nil || payload.List[0].Out != nil {
+				t.Fatalf("%s 中 TCPMux 接收数应为 %d，且无拨出池", event, want)
+			}
+			return
+		}
+	}
+	check("snapshot", 0)
+	// 只建立底层连接，不打开逻辑流，也不修改隧道配置。
+	conn, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	check("tunnels", 1)
+	if rows := listRecords(mgr); rows[0].InTCPMux.Current != 1 {
+		t.Fatal("普通列表与推送结果不一致")
+	}
+	_ = conn.Close()
+	check("tunnels", 0)
 }

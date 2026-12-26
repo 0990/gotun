@@ -39,8 +39,10 @@ type Tunnel struct {
 	Status    string `json:"status"`
 	CreatedAt string `json:"created_at"`
 
-	QualitySummary   QualitySummary   `json:"quality_summary"`
-	BandwidthSummary BandwidthSummary `json:"bandwidth_summary"`
+	QualitySummary   QualitySummary    `json:"quality_summary"`
+	BandwidthSummary BandwidthSummary  `json:"bandwidth_summary"`
+	InTCPMux         *tun.TCPMuxStatus `json:"in_tcpmux,omitzero"`
+	OutTCPMux        *tun.TCPMuxStatus `json:"out_tcpmux,omitzero"`
 }
 
 func (tunnel *Tunnel) TableName() string {

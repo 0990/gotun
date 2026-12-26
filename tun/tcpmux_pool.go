@@ -188,10 +188,10 @@ func (p *tcpMuxPool) reserve(kind int) (*tcpMuxSlot, *TCPYamuxSession, <-chan st
 	}
 	p.next = (chosen.slot + 1) % len(p.slots)
 	chosen.opening++
-	if balance {
+	if kind == 0 {
 		// 先预占再解锁，避免并发请求集中到同一条连接。
 		session.business.Add(1)
-		if p.grow(time.Now()) {
+		if balance && p.grow(time.Now()) {
 			p.publish()
 		}
 	}
@@ -228,12 +228,14 @@ func (p *tcpMuxPool) open(kind int) (core.IStream, error) {
 	}
 	p.mu.Lock()
 	s.opening--
-	if kind == 0 && p.dynamic() {
+	if kind == 0 {
 		if err != nil {
 			y.business.Add(-1)
 		} else {
 			st := stream.(*TCPYamuxStream)
-			st.businessBytes = &y.businessBytes
+			if p.dynamic() {
+				st.businessBytes = &y.businessBytes
+			}
 			st.business = &y.business
 		}
 	}
@@ -296,6 +298,7 @@ func (p *tcpMuxPool) dial(s *tcpMuxSlot, trigger string) {
 
 type poolLoad struct {
 	ready, connecting, heavy, congested, business int
+	current, draining                             int // 实际存活的会话数及其中仍在排空的数量
 }
 
 // 计数与会话同寿命。旧流延迟关闭不会扣减重拨后新会话的计数。
@@ -320,6 +323,10 @@ func (p *tcpMuxPool) load() poolLoad {
 		}
 		s.mu.RLock()
 		if y, ok := s.maker.(*TCPYamuxSession); ok && !y.IsClosed() {
+			l.current++
+			if s.state == poolDraining {
+				l.draining++
+			}
 			l.business += int(y.business.Load())
 		}
 		s.mu.RUnlock()

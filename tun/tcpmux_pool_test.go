@@ -473,3 +473,40 @@ func TestTCPMuxPoolFixedAndDynamicBounds(t *testing.T) {
 		_ = o.Close()
 	}
 }
+
+// 列表直接读取运行状态，不要求启用 Prometheus。frpc 两个端点各有独立的拨出池。
+func TestTCPMuxConnectionStatus(t *testing.T) {
+	dynamic := adaptiveOutput(t, "")
+	fixed := adaptiveOutput(t, `{"mux_conn":2}`)
+	for _, o := range []*Output{dynamic, fixed} {
+		if err := o.Run(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := &Frpc{worker: fixed, outputService: outputService{output: dynamic}}
+	held := holdBusiness(t, dynamic, 9)
+	waitPool(t, dynamic.pool, 3, 0)
+	holdBusiness(t, fixed, 5)
+	probe, err := dynamic.GetProbeStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	in, out := TCPMuxConnections(svc)
+	if in == nil || in.Current != 2 || in.Pool == nil || *in.Pool != (TCPMuxPoolStatus{Min: 2, Max: 2, Target: 2, Ready: 2, Business: 5}) {
+		t.Fatalf("入口固定池状态异常 %+v", in)
+	}
+	if out == nil || out.Current != 3 || out.Pool == nil || *out.Pool != (TCPMuxPoolStatus{Min: 2, Max: 50, Target: 3, Ready: 3, Business: 9}) {
+		t.Fatalf("出口动态池状态异常 %+v", out)
+	}
+	closeHeld(held)
+	poolTick(dynamic.pool, time.Second)
+	poolTick(dynamic.pool, muxShrinkDelay)
+	_, out = TCPMuxConnections(svc)
+	if out.Current != 3 || out.Pool.Ready != 2 || out.Pool.Draining != 1 || out.Pool.Target != 2 || out.Pool.Business != 0 {
+		t.Fatalf("排空期间的连接数异常 %+v", out.Pool)
+	}
+	if in, out := TCPMuxConnections(NewDisabledService(Config{})); in != nil || out != nil {
+		t.Fatal("停用时不应展示连接数")
+	}
+}
