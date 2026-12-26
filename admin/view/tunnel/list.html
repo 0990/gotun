@@ -160,8 +160,8 @@
                     title="恢复默认延迟基准（200 ms）">重置</button>
             </div>
             <g-probe-legend slot="legend" :minutes="5" :latency-bands="latencyBands"></g-probe-legend>
-            <button class="g-tools-button" @click="toolsModal = true" aria-haspopup="dialog">
-                <g-icon name="activity"></g-icon>检测工具
+            <button class="g-tools-button g-tools-open" aria-label="检测工具" title="检测工具" @click="toolsModal = true" aria-haspopup="dialog">
+                <g-icon name="activity"></g-icon><span>检测工具</span>
             </button>
             <g-refresh-control
                 :auto="autoRefresh"

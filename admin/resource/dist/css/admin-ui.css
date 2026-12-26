@@ -2658,6 +2658,10 @@ a:focus-visible {
 @media (max-width: 760px) {
     .g-compact-shell .g-cards { grid-template-columns: minmax(0, 1fr); }
 }
+@media (max-width: 440px) {
+    .g-compact-shell .g-toolbar-actions .g-tools-open { width: 34px; padding: 0; }
+    .g-tools-open span { display: none; }
+}
 @media (max-width: 360px) {
     .g-compact-shell .g-segmented button { padding-inline: 5px; }
     .g-compact-shell .g-toolbar-actions .g-tools-button { padding-inline: 4px; }
