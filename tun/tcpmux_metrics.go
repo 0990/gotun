@@ -69,7 +69,7 @@ func muxDesc(name, help string, extra ...string) *prometheus.Desc {
 }
 
 var (
-	muxPoolSize    = prometheus.NewDesc("gotun_tcpmux_pool_connections", "拨出池各状态的连接数及配置上下限", []string{"tunnel", "state"}, nil)
+	muxPoolSize    = prometheus.NewDesc("gotun_tcpmux_pool_connections", "拨出池各状态的连接数、目标及配置上下限", []string{"tunnel", "state"}, nil)
 	muxConnections = muxDesc("connections", "当前底层连接数")
 	muxActive      = muxDesc("active_streams", "当前活跃逻辑流数", "purpose")
 	muxPending     = muxDesc("pending_opens", "已选中连接且正在打开的逻辑流数", "purpose")
@@ -408,7 +408,7 @@ func (m *muxMonitor) Collect(ch chan<- prometheus.Metric) {
 	}
 }
 
-var poolStateLabels = [...]string{"min", "max", "ready", "connecting", "draining", "closing", "heavy", "congested"}
+var poolStateLabels = [...]string{"min", "max", "ready", "connecting", "draining", "closing", "heavy", "congested", "target"}
 
 type poolSnapshot [len(poolStateLabels)]int
 
@@ -417,19 +417,11 @@ func (p *tcpMuxPool) publish() {
 	if m == nil {
 		return
 	}
-	stats := poolSnapshot{p.out.poolNum, p.out.extend.MuxMaxConn}
+	l := p.load()
+	target, _ := l.demand(p.out.poolNum)
+	stats := poolSnapshot{p.out.poolNum, p.out.extend.MuxMaxConn, l.ready, l.connecting, 0, 0, l.heavy, l.congested, min(target, p.out.extend.MuxMaxConn)}
 	for _, s := range p.slots {
 		switch s.state {
-		case poolReady:
-			stats[2]++
-			if s.heavy {
-				stats[6]++
-			}
-			if s.congested {
-				stats[7]++
-			}
-		case poolConnecting:
-			stats[3]++
 		case poolDraining:
 			stats[4]++
 		case poolClosing:

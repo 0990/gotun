@@ -12,10 +12,10 @@ import (
 )
 
 const (
-	muxGrowCooldown   = 2 * time.Second
+	muxMaxConnecting  = 4
 	muxShrinkDelay    = 120 * time.Second
 	muxHeavyRate      = 256 * 1024
-	muxOpensPerSecond = 16
+	muxStreamsPerConn = 4
 )
 
 type poolState uint8
@@ -42,24 +42,25 @@ type tcpMuxSlot struct {
 
 // mu 保护选槽、打开预占和状态切换。拨号、流打开和会话关闭都在锁外执行。
 type tcpMuxPool struct {
-	out                            *Output
-	ctx                            context.Context
-	cancel                         context.CancelFunc
-	wg                             sync.WaitGroup
-	mu                             sync.Mutex
-	slots                          []*tcpMuxSlot
-	next                           int
-	started                        bool
-	available                      chan struct{} // 没有可用连接时等待下一次就绪通知
-	lastSample, lastGrow, lowSince time.Time
-	opens, pending, slow           int
-	monitor                        *muxMonitor
-	load                           poolLoad
+	out                   *Output
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	wg                    sync.WaitGroup
+	mu                    sync.Mutex
+	slots                 []*tcpMuxSlot
+	next                  int
+	started               bool
+	dialGate              chan struct{} // 扩容与故障重拨共享并发上限
+	available             chan struct{} // 没有可用连接时等待下一次就绪通知
+	lastSample, lowSince  time.Time
+	retryAt, lastSuppress time.Time
+	backoff               time.Duration
+	monitor               *muxMonitor
 }
 
 func newTCPMuxPool(out *Output) *tcpMuxPool {
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &tcpMuxPool{out: out, ctx: ctx, cancel: cancel}
+	p := &tcpMuxPool{out: out, ctx: ctx, cancel: cancel, dialGate: make(chan struct{}, muxMaxConnecting)}
 	for _, w := range out.makerPools {
 		p.slots = append(p.slots, &tcpMuxSlot{streamMakerContainer: w})
 	}
@@ -112,7 +113,11 @@ func (p *tcpMuxPool) stop() {
 	}
 }
 
-// 正常连接轮询。仅业务请求避让拥塞和持续大流量的槽，满池时仍可复用。
+func (p *tcpMuxPool) dynamic() bool {
+	return p.out.poolNum < p.out.extend.MuxMaxConn
+}
+
+// 动态池按普通、大流量、拥塞分级，同级选择业务流最少的连接，平局轮询。
 func (p *tcpMuxPool) reserve(kind int) (*tcpMuxSlot, *TCPYamuxSession, <-chan struct{}) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -122,20 +127,22 @@ func (p *tcpMuxPool) reserve(kind int) (*tcpMuxSlot, *TCPYamuxSession, <-chan st
 	var chosen *tcpMuxSlot
 	var session *TCPYamuxSession
 	best := 3
+	var least int64
+	balance := kind == 0 && p.dynamic()
 	for i := range len(p.slots) {
 		s := p.slots[(p.next+i)%len(p.slots)]
 		if s.state != poolReady {
 			continue
 		}
 		score := 0
-		if kind == 0 {
+		if balance {
 			if s.congested {
 				score = 2
 			} else if s.heavy {
 				score = 1
 			}
 		}
-		if score >= best {
+		if score > best {
 			continue
 		}
 		maker, ok := s.GetMaker()
@@ -144,8 +151,16 @@ func (p *tcpMuxPool) reserve(kind int) (*tcpMuxSlot, *TCPYamuxSession, <-chan st
 			p.publish()
 			continue
 		}
-		chosen, session, best = s, maker.(*TCPYamuxSession), score
-		if score == 0 {
+		y := maker.(*TCPYamuxSession)
+		var active int64
+		if balance {
+			active = y.business.Load()
+		}
+		if score == best && active >= least {
+			continue
+		}
+		chosen, session, best, least = s, y, score, active
+		if score == 0 && active == 0 {
 			break
 		}
 	}
@@ -173,9 +188,12 @@ func (p *tcpMuxPool) reserve(kind int) (*tcpMuxSlot, *TCPYamuxSession, <-chan st
 	}
 	p.next = (chosen.slot + 1) % len(p.slots)
 	chosen.opening++
-	if kind == 0 {
-		p.opens++
-		p.pending++
+	if balance {
+		// 先预占再解锁，避免并发请求集中到同一条连接。
+		session.business.Add(1)
+		if p.grow(time.Now()) {
+			p.publish()
+		}
 	}
 	return chosen, session, nil
 }
@@ -210,13 +228,13 @@ func (p *tcpMuxPool) open(kind int) (core.IStream, error) {
 	}
 	p.mu.Lock()
 	s.opening--
-	if kind == 0 {
-		p.pending--
-		if err == nil && p.out.poolNum < p.out.extend.MuxMaxConn {
-			stream.(*TCPYamuxStream).businessBytes = &y.businessBytes
-			if time.Since(start) >= 25*time.Millisecond {
-				p.slow++
-			}
+	if kind == 0 && p.dynamic() {
+		if err != nil {
+			y.business.Add(-1)
+		} else {
+			st := stream.(*TCPYamuxStream)
+			st.businessBytes = &y.businessBytes
+			st.business = &y.business
 		}
 	}
 	p.mu.Unlock()
@@ -227,6 +245,12 @@ func (p *tcpMuxPool) open(kind int) (core.IStream, error) {
 func (p *tcpMuxPool) dial(s *tcpMuxSlot, trigger string) {
 	s.state = poolConnecting
 	p.wg.Go(func() {
+		select {
+		case p.dialGate <- struct{}{}:
+			defer func() { <-p.dialGate }()
+		case <-p.ctx.Done():
+			return
+		}
 		o := p.out
 		var maker core.IStreamMaker
 		var err error
@@ -247,6 +271,8 @@ func (p *tcpMuxPool) dial(s *tcpMuxSlot, trigger string) {
 		}
 		if err != nil {
 			s.state = poolEmpty
+			p.backoff = min(30*time.Second, max(time.Second, 2*p.backoff))
+			p.retryAt = time.Now().Add(p.backoff)
 			p.event(s, "grow_failed", classifyRedialError(err))
 		} else {
 			s.state = poolReady
@@ -254,7 +280,14 @@ func (p *tcpMuxPool) dial(s *tcpMuxSlot, trigger string) {
 			s.heavy, s.congested, s.sampled = false, false, false
 			s.minRTT, s.busySince = 0, time.Time{}
 			if trigger == "" {
+				if !time.Now().Before(p.retryAt) {
+					p.backoff = 0
+				}
 				p.event(s, "ready", "growth")
+			}
+			// 突发请求已经结束时重新核算，持续高并发时立即补下一批。
+			if p.dynamic() {
+				p.grow(time.Now())
 			}
 		}
 		p.publish()
@@ -262,23 +295,109 @@ func (p *tcpMuxPool) dial(s *tcpMuxSlot, trigger string) {
 }
 
 type poolLoad struct {
-	ready, connecting, heavy, congested int
-	opens, pending, slow                int
+	ready, connecting, heavy, congested, business int
 }
 
-// 下限始终生效。新流速率与打开积压按可分配槽数折算，长时间存活的空闲流不会推高目标。
+// 计数与会话同寿命。旧流延迟关闭不会扣减重拨后新会话的计数。
+func (p *tcpMuxPool) load() poolLoad {
+	var l poolLoad
+	for _, s := range p.slots {
+		switch s.state {
+		case poolConnecting:
+			l.connecting++
+		case poolReady:
+			l.ready++
+			if s.heavy {
+				l.heavy++
+			}
+			if s.congested {
+				l.congested++
+			}
+		case poolDraining:
+			// 排空中的存量业务仍占用容量。
+		default:
+			continue
+		}
+		s.mu.RLock()
+		if y, ok := s.maker.(*TCPYamuxSession); ok && !y.IsClosed() {
+			l.business += int(y.business.Load())
+		}
+		s.mu.RUnlock()
+	}
+	return l
+}
+
 func (l poolLoad) demand(minimum int) (int, string) {
-	target, reason := minimum, "low_load"
-	if n := l.heavy + 1; n > target {
-		target, reason = n, "heavy"
+	target := max(minimum, (l.business+muxStreamsPerConn-1)/muxStreamsPerConn)
+	if l.heavy+1 > target {
+		return l.heavy + 1, "heavy"
 	}
-	if n := (l.opens + muxOpensPerSecond - 1) / muxOpensPerSecond; n > target {
-		target, reason = n, "burst"
+	return target, "concurrency"
+}
+
+// 调用方持有 mu。业务预占、建连完成和定时采样共用同一个决策入口。
+func (p *tcpMuxPool) grow(now time.Time) bool {
+	l := p.load()
+	target, reason := l.demand(p.out.poolNum)
+	if target >= l.ready || l.connecting > 0 {
+		p.lowSince = time.Time{}
 	}
-	if l.ready > 0 && (l.pending >= l.ready*2 || l.slow >= l.ready*2) {
-		target, reason = max(target, l.ready+1), "opening"
+	need := target - l.ready - l.connecting
+	if need <= 0 {
+		return false
 	}
-	return target, reason
+	suppress := func(why string) {
+		// 持续满池时每秒至多记录一次，避免请求路径刷屏。
+		if now.Sub(p.lastSuppress) >= time.Second {
+			p.lastSuppress = now
+			p.event(nil, "suppress", why)
+		}
+	}
+	if l.ready > 0 && l.congested == l.ready {
+		suppress("congestion")
+		return false
+	}
+	changed := false
+	for _, s := range p.slots {
+		if s.state != poolDraining || s.heavy || s.congested {
+			continue
+		}
+		if _, ok := s.GetMaker(); !ok {
+			continue
+		}
+		s.state = poolReady
+		p.notifyReady()
+		p.event(s, "resume", reason)
+		changed = true
+		need--
+		if need == 0 {
+			return true
+		}
+	}
+	if now.Before(p.retryAt) {
+		return changed
+	}
+	for range min(need, muxMaxConnecting-l.connecting) {
+		var empty *tcpMuxSlot
+		for _, s := range p.slots {
+			if s.state == poolEmpty {
+				empty = s
+				break
+			}
+		}
+		if empty == nil {
+			if len(p.slots) >= p.out.extend.MuxMaxConn {
+				suppress("limit")
+				break
+			}
+			empty = &tcpMuxSlot{streamMakerContainer: &streamMakerContainer{name: p.out.name, slot: len(p.slots)}}
+			p.slots = append(p.slots, empty)
+		}
+		p.event(empty, "grow", reason)
+		p.dial(empty, "")
+		changed = true
+	}
+	return changed
 }
 
 func (p *tcpMuxPool) maintain(now time.Time) {
@@ -289,9 +408,7 @@ func (p *tcpMuxPool) maintain(now time.Time) {
 	}
 	elapsed := now.Sub(p.lastSample)
 	p.lastSample = now
-	load := poolLoad{opens: int(float64(p.opens) / elapsed.Seconds()), pending: p.pending, slow: p.slow}
-	p.opens, p.slow = 0, 0
-	var drain, spare, empty *tcpMuxSlot
+	var drain *tcpMuxSlot
 	var fewest int
 	// 先判断本轮是否要恢复分配，再回收已经排空的会话。
 	var drained []*tcpMuxSlot
@@ -305,12 +422,6 @@ func (p *tcpMuxPool) maintain(now time.Time) {
 	}()
 	for _, s := range p.slots {
 		switch s.state {
-		case poolEmpty:
-			if empty == nil {
-				empty = s
-			}
-		case poolConnecting:
-			load.connecting++
 		case poolDraining:
 			s.mu.RLock()
 			y := s.maker.(*TCPYamuxSession)
@@ -320,29 +431,18 @@ func (p *tcpMuxPool) maintain(now time.Time) {
 			}
 			if !y.IsClosed() {
 				s.observe(y, now, elapsed)
-				if !s.congested && !s.heavy {
-					spare = s
-				}
 			}
 		case poolReady:
 			maker, ok := s.GetMaker()
 			if !ok {
 				p.dial(s, s.consumeTrigger())
-				load.connecting++
 				continue
 			}
-			load.ready++
-			if p.out.poolNum == p.out.extend.MuxMaxConn {
+			if !p.dynamic() {
 				continue
 			}
 			y := maker.(*TCPYamuxSession)
 			s.observe(y, now, elapsed)
-			if s.heavy {
-				load.heavy++
-			}
-			if s.congested {
-				load.congested++
-			}
 			// 优先排空流数最少的槽。业务流量与探测/测速分开计量。
 			active := y.session.NumStreams()
 			if !s.heavy && s.opening == 0 && (drain == nil || active <= fewest) {
@@ -350,42 +450,13 @@ func (p *tcpMuxPool) maintain(now time.Time) {
 			}
 		}
 	}
-	p.load = load
-	if p.out.poolNum == p.out.extend.MuxMaxConn {
+	if !p.dynamic() {
 		return
 	}
-	target, reason := load.demand(p.out.poolNum)
-	if load.ready <= target || load.connecting > 0 {
-		p.lowSince = time.Time{}
-	}
-	if load.connecting > 0 || load.ready == target {
-		return
-	}
-	if load.ready < target {
-		if now.Sub(p.lastGrow) < muxGrowCooldown {
-			return
-		}
-		p.lastGrow = now
-		if load.ready > 0 && load.congested == load.ready {
-			p.event(nil, "suppress", "congestion")
-			return
-		}
-		if spare != nil {
-			spare.state = poolReady
-			p.notifyReady()
-			p.event(spare, "resume", reason)
-			return
-		}
-		if empty == nil {
-			if len(p.slots) >= p.out.extend.MuxMaxConn {
-				p.event(nil, "suppress", "limit")
-				return
-			}
-			empty = &tcpMuxSlot{streamMakerContainer: &streamMakerContainer{name: p.out.name, slot: len(p.slots)}}
-			p.slots = append(p.slots, empty)
-		}
-		p.event(empty, "grow", reason)
-		p.dial(empty, "")
+	l := p.load()
+	target, _ := l.demand(p.out.poolNum)
+	if l.connecting > 0 || l.ready <= target {
+		p.grow(now)
 		return
 	}
 	if p.lowSince.IsZero() {
@@ -458,16 +529,15 @@ func (p *tcpMuxPool) event(s *tcpMuxSlot, action, reason string) {
 	if m := p.monitor; m != nil {
 		m.poolEvents.WithLabelValues(p.out.name, action, reason).Inc()
 	}
-	ready := 0
-	for _, slot := range p.slots {
-		if slot.state == poolReady {
-			ready++
-		}
-	}
+	l := p.load()
+	target, _ := l.demand(p.out.poolNum)
 	fields := logrus.Fields{"tunnel": p.out.name, "action": action, "reason": reason,
-		"min": p.out.poolNum, "max": p.out.extend.MuxMaxConn, "ready": ready,
-		"opens_per_sec": p.load.opens, "pending": p.load.pending, "slow_opens": p.load.slow,
-		"heavy": p.load.heavy, "congested": p.load.congested}
+		"min": p.out.poolNum, "max": p.out.extend.MuxMaxConn, "ready": l.ready,
+		"target": min(target, p.out.extend.MuxMaxConn), "business": l.business, "connecting": l.connecting,
+		"heavy": l.heavy, "congested": l.congested}
+	if action == "grow_failed" {
+		fields["retry_ms"] = p.backoff.Milliseconds()
+	}
 	if s != nil {
 		fields["slot"] = s.slot
 		fields["gen"] = s.gen.Load()

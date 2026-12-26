@@ -111,6 +111,26 @@ func openMany(t *testing.T, get func() (core.IStream, error), n int) {
 	}
 }
 
+func holdBusiness(t *testing.T, o *Output, n int) []core.IStream {
+	t.Helper()
+	held := make([]core.IStream, 0, n)
+	for range n {
+		stream, err := o.GetStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, stream)
+		t.Cleanup(func() { _ = stream.Close() })
+	}
+	return held
+}
+
+func closeHeld(held []core.IStream) {
+	for _, stream := range held {
+		_ = stream.Close()
+	}
+}
+
 func TestTCPMuxPoolGrowDrainResume(t *testing.T) {
 	_, r := startMuxTest(t, 3)
 	o := adaptiveOutput(t, `{"mux_min_conn":1,"mux_max_conn":2}`)
@@ -122,14 +142,29 @@ func TestTCPMuxPoolGrowDrainResume(t *testing.T) {
 	openMany(t, o.GetBandwidthStream, 35)
 	poolTick(p, time.Second)
 	waitPool(t, p, 1, 0)
+	// 高频串行短流、并发探测与测速都不应推高目标。
 	openMany(t, o.GetStream, 40)
-	poolTick(p, time.Second)
+	for range 6 {
+		for _, get := range []func() (core.IStream, error){o.GetProbeStream, o.GetBandwidthStream} {
+			st, err := get()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+		}
+	}
+	first := holdBusiness(t, o, 4)
+	waitPool(t, p, 1, 0)
+	extra := holdBusiness(t, o, 1)
 	waitPool(t, p, 2, 0)
-	checkPoolEvent(t, r, "grow", "burst", 1)
+	checkPoolEvent(t, r, "grow", "concurrency", 1)
 	checkPoolEvent(t, r, "ready", "growth", 1)
-	openMany(t, o.GetStream, 80)
-	poolTick(p, 2*time.Second)
+	overflow := holdBusiness(t, o, 4)
 	waitPool(t, p, 2, 0)
+	closeHeld(first)
+	closeHeld(extra)
+	closeHeld(overflow)
+	closeHeld(first) // 重复关闭不能多减。
 	checkPoolEvent(t, r, "suppress", "limit", 1)
 	// 每槽保留一个业务流，验证缩容只停止分配，不会中断现有流。
 	var held []core.IStream
@@ -155,10 +190,10 @@ func TestTCPMuxPoolGrowDrainResume(t *testing.T) {
 			t.Fatal("排空期间回声失败", err)
 		}
 	}
-	openMany(t, o.GetStream, 40)
-	poolTick(p, time.Second)
+	rebound := holdBusiness(t, o, 3)
 	waitPool(t, p, 2, 0)
-	checkPoolEvent(t, r, "resume", "burst", 1)
+	checkPoolEvent(t, r, "resume", "concurrency", 1)
+	closeHeld(rebound)
 	for _, s := range held {
 		_ = s.Close()
 	}
@@ -248,15 +283,15 @@ func TestTCPMuxPoolGrowthFailureAndShutdown(t *testing.T) {
 	if err := o.Run(); err != nil {
 		t.Fatal(err)
 	}
-	openMany(t, o.GetStream, 40)
-	poolTick(o.pool, time.Second)
+	holdBusiness(t, o, 5)
 	waitPool(t, o.pool, 1, 0)
 	checkPoolEvent(t, r, "grow_failed", "timeout", 1)
-	openMany(t, o.GetStream, 40)
-	poolTick(o.pool, time.Second)
-	checkPoolEvent(t, r, "grow", "burst", 1)
-	openMany(t, o.GetStream, 40)
-	poolTick(o.pool, time.Second)
+	openMany(t, o.GetStream, 4)
+	checkPoolEvent(t, r, "grow", "concurrency", 1)
+	o.pool.mu.Lock()
+	retry := o.pool.retryAt
+	o.pool.mu.Unlock()
+	o.pool.maintain(retry)
 	select {
 	case <-entered:
 	case <-time.After(time.Second):
@@ -301,7 +336,6 @@ func TestTCPMuxPoolCongestionAndRecovery(t *testing.T) {
 		y.socket.mu.Unlock()
 	}
 	poolTick(o.pool, time.Second)
-	openMany(t, o.GetStream, 50)
 	for _, y := range sessions {
 		y.socket.mu.Lock()
 		y.socket.info.rtt = 0.8
@@ -309,8 +343,10 @@ func TestTCPMuxPoolCongestionAndRecovery(t *testing.T) {
 		y.socket.mu.Unlock()
 	}
 	poolTick(o.pool, time.Second)
+	held := holdBusiness(t, o, 9)
 	waitPool(t, o.pool, 2, 0)
 	checkPoolEvent(t, r, "suppress", "congestion", 1)
+	closeHeld(held)
 	families, err := r.Gather()
 	if err != nil {
 		t.Fatal(err)
@@ -327,7 +363,7 @@ func TestTCPMuxPoolCongestionAndRecovery(t *testing.T) {
 			}
 		}
 	}
-	if states["ready"] != 2 || states["min"] != 2 || states["max"] != 50 || states["congested"] != 2 {
+	if states["ready"] != 2 || states["min"] != 2 || states["max"] != 50 || states["congested"] != 2 || states["target"] != 2 {
 		t.Fatalf("连接池指标异常 %v", states)
 	}
 	// 不发起新请求也要补足掉线的最小连接数。
@@ -339,5 +375,101 @@ func TestTCPMuxPoolCongestionAndRecovery(t *testing.T) {
 	}
 	if n := muxCounterValue(t, r, "redial_total", map[string]string{"tunnel": "lab", "slot": "all", "result": "success", "reason": "closed"}); n != 1 {
 		t.Fatalf("重拨次数 %v", n)
+	}
+}
+
+func TestTCPMuxPoolConcurrentBurst(t *testing.T) {
+	_, r := startMuxTest(t, 2)
+	o := adaptiveOutput(t, "")
+	if err := o.Run(); err != nil {
+		t.Fatal(err)
+	}
+	p := o.pool
+	// 阻塞扩容拨号，验证业务仍能开流，且在途建连只计一次。
+	release := make(chan struct{})
+	entered := make(chan struct{}, 50)
+	o.makeStreamMaker = func(ctx context.Context, addr, cfg string, rc, wc stats.Counter) (core.IStreamMaker, error) {
+		entered <- struct{}{}
+		select {
+		case <-release:
+			return dialTCPYamuxBuilder(ctx, addr, cfg, rc, wc)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	first := holdBusiness(t, o, 8)
+	waitPool(t, p, 2, 0)
+	var wg sync.WaitGroup
+	extra := make([]core.IStream, 92)
+	for i := range extra {
+		wg.Go(func() {
+			s, err := o.GetStream()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			extra[i] = s
+		})
+	}
+	wg.Wait()
+	for range 4 {
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			t.Fatal("未并行建立四条连接")
+		}
+	}
+	p.mu.Lock()
+	l := p.load()
+	p.mu.Unlock()
+	if l.ready != 2 || l.connecting != 4 || l.business != 100 {
+		t.Fatalf("突发时连接数错误 %+v", l)
+	}
+	for _, w := range o.makerPools {
+		m, _ := w.GetMaker()
+		if n := m.(*TCPYamuxSession).business.Load(); n != 50 {
+			t.Fatalf("分配不均 %d", n)
+		}
+	}
+	close(release)
+	waitPool(t, p, 25, 0)
+	checkPoolEvent(t, r, "grow", "concurrency", 23)
+	if n := muxGauge(t, r, "active_streams", "dial", "all", "business"); n != 100 {
+		t.Fatalf("业务流指标 %v", n)
+	}
+	// 原有连接仍有 50 条流，后续流应优先使用新连接。
+	next := holdBusiness(t, o, 1)
+	waitPool(t, p, 26, 0)
+	for _, s := range first {
+		if next[0].LocalAddr().String() == s.LocalAddr().String() {
+			t.Fatal("新流未避让高负载连接")
+		}
+	}
+	closeHeld(next)
+	closeHeld(first)
+	closeHeld(extra)
+	poolTick(p, time.Second)
+	poolTick(p, 119*time.Second)
+	waitPool(t, p, 26, 0)
+	poolTick(p, time.Second)
+	waitPool(t, p, 25, 1)
+}
+
+func TestTCPMuxPoolFixedAndDynamicBounds(t *testing.T) {
+	for _, tc := range []struct {
+		config string
+		want   int
+	}{
+		{`{"mux_conn":3}`, 3},
+		{"", 50},
+	} {
+		o := adaptiveOutput(t, tc.config)
+		if err := o.Run(); err != nil {
+			t.Fatal(err)
+		}
+		held := holdBusiness(t, o, 205)
+		waitPool(t, o.pool, tc.want, 0)
+		closeHeld(held)
+		_ = o.Close()
 	}
 }

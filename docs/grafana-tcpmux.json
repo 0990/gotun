@@ -1348,7 +1348,7 @@
       "id": 28,
       "title": "拨出池 · 连接状态",
       "type": "timeseries",
-      "description": "就绪、建连、排空和关闭中的底层连接。heavy 和 congested 是就绪连接的子集。min、max 为配置上下限。",
+      "description": "target 为目标连接数，ready 为就绪连接数。并发业务流为存活与正在打开的业务流之和。heavy 和 congested 是就绪连接的子集。min、max 为配置上下限。",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
@@ -1364,6 +1364,12 @@
           "refId": "A",
           "expr": "gotun_tcpmux_pool_connections{job=~\"$job\",instance=~\"$instance\",tunnel=~\"$tunnel\"}",
           "legendFormat": "{{instance}} · {{tunnel}} · {{state}}",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "gotun_tcpmux_active_streams{job=~\"$job\",instance=~\"$instance\",tunnel=~\"$tunnel\",side=\"dial\",slot=\"all\",purpose=\"business\"} + gotun_tcpmux_pending_opens{job=~\"$job\",instance=~\"$instance\",tunnel=~\"$tunnel\",side=\"dial\",slot=\"all\",purpose=\"business\"}",
+          "legendFormat": "{{instance}} · {{tunnel}} · 并发业务流",
           "range": true
         }
       ],

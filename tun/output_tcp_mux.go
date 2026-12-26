@@ -15,6 +15,7 @@ import (
 type TCPYamuxSession struct {
 	session       *yamux.Session
 	businessBytes atomic.Uint64
+	business      atomic.Int64 // 当前会话的业务流，含正在打开的流
 	conn          *StatsConn
 	socket        *muxSocket
 	meta          *muxSessionMeta
@@ -67,6 +68,7 @@ type TCPYamuxStream struct {
 	purpose       int
 	released      atomic.Bool
 	businessBytes *atomic.Uint64
+	business      *atomic.Int64
 }
 
 // 只累计动态池拨出端的业务载荷，探测、测速和 Yamux 保活不参与扩容。
@@ -87,8 +89,13 @@ func (c *TCPYamuxStream) Write(b []byte) (int, error) {
 }
 
 func (c *TCPYamuxStream) Close() error {
-	if c.socket != nil && c.released.CompareAndSwap(false, true) {
-		c.socket.active[c.purpose].Add(-1)
+	if c.released.CompareAndSwap(false, true) {
+		if c.socket != nil {
+			c.socket.active[c.purpose].Add(-1)
+		}
+		if c.business != nil {
+			c.business.Add(-1)
+		}
 	}
 	return c.Stream.Close()
 }
