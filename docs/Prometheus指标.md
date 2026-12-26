@@ -29,6 +29,7 @@
 | `conn`  | 隧道流量字节计数 |
 | `stream` | 多路复用流打开性能 |
 | `output` | 底层连接池取流分布 |
+| `tcpmux` | [TCPMux 连接级指标、采集配置与排查](tcpmux-monitoring.md) · [Grafana 看板](grafana-tcpmux.json) |
 
 ## 指标总览
 

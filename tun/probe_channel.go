@@ -3,6 +3,8 @@ package tun
 import (
 	"errors"
 	"time"
+
+	"github.com/0990/gotun/core"
 )
 
 type ProbeChannel struct {
@@ -41,7 +43,23 @@ func (c *ProbeChannel) Probe(timeout time.Duration) (time.Duration, error) {
 	default:
 	}
 
-	stream, err := c.openStream()
+	raw, err := c.out.GetProbeStream()
+	if err != nil {
+		return 0, err
+	}
+	if y, ok := raw.(*TCPYamuxStream); ok && y.socket != nil {
+		start := time.Now()
+		defer func() {
+			result := "success"
+			if err != nil {
+				result = "error"
+			}
+			for _, k := range y.socket.keys {
+				y.socket.monitor.probes.WithLabelValues(k.tunnel, k.slot, result).Observe(time.Since(start).Seconds())
+			}
+		}()
+	}
+	stream, err := c.wrapStream(raw)
 	if err != nil {
 		return 0, err
 	}
@@ -62,12 +80,7 @@ func (c *ProbeChannel) Probe(timeout time.Duration) (time.Duration, error) {
 	return rtt, nil
 }
 
-func (c *ProbeChannel) openStream() (*FrameStream, error) {
-	raw, err := c.out.GetProbeStream()
-	if err != nil {
-		return nil, err
-	}
-
+func (c *ProbeChannel) wrapStream(raw core.IStream) (*FrameStream, error) {
 	wrapped, err := c.helper.WrapProbeDst(raw)
 	if err != nil {
 		_ = raw.Close()

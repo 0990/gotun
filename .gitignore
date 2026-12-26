@@ -5,3 +5,7 @@
 /.agents/
 /.claude/
 relay.relay
+
+# 线上交接与实测记录在私有仓库维护，避免误加回旧路径。
+/docs/tcpmux-context.md
+/docs/tcpmux-scrape-results.jsonl

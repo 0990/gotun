@@ -51,7 +51,7 @@ func TestTrafficSampleDirectionAndRate(t *testing.T) {
 func TestTrafficOverviewWindow(t *testing.T) {
 	mgr := NewManager(t.TempDir())
 	const uuid = "traffic-tunnel-uuid"
-	svc := &Server{outputService: outputService{cfg: Config{UUID: uuid}}}
+	svc := &Server{outputService: outputService{serviceConfig: serviceConfig{cfg: Config{UUID: uuid}}}}
 	mgr.services["traffic-tunnel"] = svc
 	mgr.services["disabled"] = NewDisabledService(Config{UUID: "disabled-uuid"})
 	start := time.Unix(1000, 0)

@@ -8,6 +8,7 @@ import (
 	"github.com/0990/gotun/admin/sword"
 	"github.com/0990/gotun/server/service"
 	"github.com/0990/gotun/tun"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/sirupsen/logrus"
 	"net/http"
@@ -47,6 +48,11 @@ func Run(fileName string, tunDir string) error {
 		return err
 	}
 	defer closeLogger()
+
+	if appCfg.MetricsListen != "" && !appCfg.TCPMuxMetricsDisabled {
+		stop := tun.StartTCPMuxMetrics(prometheus.DefaultRegisterer, appCfg.TCPMuxMetricSlots)
+		defer stop()
+	}
 
 	// pprof与prometheus共用同一个监听端口,通过路径区分:
 	// /metrics 暴露prometheus指标,/debug/pprof/* 暴露pprof。metrics_listen为空则不开启。

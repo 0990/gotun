@@ -3,6 +3,7 @@ package tun
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/0990/gotun/core"
@@ -13,11 +14,31 @@ import (
 
 type TCPYamuxSession struct {
 	session *yamux.Session
+	conn    *StatsConn
+	socket  *muxSocket
+	meta    *muxSessionMeta
 }
 
 func (p *TCPYamuxSession) OpenStream() (core.IStream, error) {
-	steam, err := p.session.OpenStream()
-	return &TCPYamuxStream{Stream: steam}, err
+	return p.open(0)
+}
+
+func (p *TCPYamuxSession) open(purpose int) (core.IStream, error) {
+	if p.socket != nil {
+		p.socket.pending[purpose].Add(1)
+		defer p.socket.pending[purpose].Add(-1)
+	}
+	stream, err := p.session.OpenStream()
+	if err != nil {
+		if p.meta != nil {
+			p.meta.recordSessionErr(err)
+		}
+		return nil, err
+	}
+	if p.socket != nil {
+		p.socket.active[purpose].Add(1)
+	}
+	return &TCPYamuxStream{Stream: stream, socket: p.socket, purpose: purpose}, nil
 }
 
 func (p *TCPYamuxSession) IsClosed() bool {
@@ -25,11 +46,32 @@ func (p *TCPYamuxSession) IsClosed() bool {
 }
 
 func (p *TCPYamuxSession) Close() error {
+	return p.closeWithReason(muxCloseActive)
+}
+
+func (p *TCPYamuxSession) closeWithReason(reason string) error {
+	if p.meta != nil {
+		if reason != "" {
+			p.meta.markCloseReason(reason)
+		}
+		p.meta.recordClose(reason)
+	}
+	defer p.socket.detach()
 	return p.session.Close()
 }
 
 type TCPYamuxStream struct {
 	*yamux.Stream
+	socket   *muxSocket
+	purpose  int
+	released atomic.Bool
+}
+
+func (c *TCPYamuxStream) Close() error {
+	if c.socket != nil && c.released.CompareAndSwap(false, true) {
+		c.socket.active[c.purpose].Add(-1)
+	}
+	return c.Stream.Close()
 }
 
 func (c *TCPYamuxStream) ID() string {
@@ -52,16 +94,29 @@ func dialTCPYamuxBuilder(ctx context.Context, addr string, config string, readCo
 	if err != nil {
 		return nil, err
 	}
-	session, err := yamux.Client(conn, newYamuxConfig())
+	applyTCPMuxNotsentLowat(conn, resolveTCPMuxNotsentLowat(cfg.NotsentLowat))
+	dm, ok := muxDialMetaFromContext(ctx)
+	slot := -1
+	if ok {
+		slot = dm.slot
+	}
+	meta := newMuxSessionMeta(dm.tunnel, "dial", slot, dm.gen, conn)
+	session, err := yamux.Client(conn, newYamuxConfigWithMeta(meta))
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
+	meta.attachSession(session)
+	meta.watchClose(session.CloseChan())
 	logrus.WithFields(logrus.Fields{
+		"tunnel":     dm.tunnel,
+		"slot":       slot,
+		"gen":        dm.gen,
+		"session_id": meta.sessionID,
 		"target":     addr,
 		"localAddr":  conn.LocalAddr(),
 		"remoteAddr": conn.RemoteAddr(),
 	}).Debug("dialTCPYamuxBuilder")
 
-	return &TCPYamuxSession{session: session}, nil
+	return &TCPYamuxSession{session: session, conn: conn, meta: meta}, nil
 }

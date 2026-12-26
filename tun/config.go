@@ -12,6 +12,7 @@ type Config struct {
 	Probe    LinkConfig `json:"probe,omitzero"`
 	UUID     string     `json:"uuid"`
 	Name     string     `json:"name"`
+	Tags     []string   `json:"tags,omitempty"`
 	Disabled bool       `json:"disabled"`
 	Mode     string     `json:"mode"` //工作模式 nil|frpc|frps frpc模式下 Input为worker,配置是输出模式;frps模式下 output为worker,配置是输入模式
 
@@ -48,11 +49,13 @@ type OutProtoTCP struct {
 }
 
 type InProtoTCPMux struct {
-	Head string `json:"head"` //头部字段匹配删除
+	Head         string `json:"head"`                    //头部字段匹配删除
+	NotsentLowat int    `json:"notsent_lowat,omitempty"` //TCP_NOTSENT_LOWAT（字节）：0 默认 128 KiB，负数关闭，正数自定义
 }
 
 type OutProtoTCPMux struct {
-	Head string `json:"head"` //头部数据填充
+	Head         string `json:"head"`                    //头部数据填充
+	NotsentLowat int    `json:"notsent_lowat,omitempty"` //TCP_NOTSENT_LOWAT（字节）：0 默认 128 KiB，负数关闭，正数自定义
 }
 
 type InProtoSocks5X struct {
