@@ -1100,6 +1100,251 @@
       }
     },
     {
+      "id": 23,
+      "title": "会话关闭 · 按原因",
+      "type": "timeseries",
+      "description": "底层 TCPMux 会话关闭次数增量（汇总 slot=\"all\"，仅展示大于 0 的事件）。结合节点日志查看同 session_id 的 Yamux 异常、session_err 与关闭前 TCP_INFO。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (job,instance,tunnel,side,reason) (increase(gotun_tcpmux_session_closes_total{job=~\"$job\",instance=~\"$instance\",tunnel=~\"$tunnel\",slot=\"all\"}[$__rate_interval])) > 0",
+          "legendFormat": "{{instance}} · {{tunnel}} · {{side}} · {{reason}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "spanNulls": false,
+            "lineWidth": 1,
+            "fillOpacity": 60
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 24,
+      "title": "拨出槽重拨 · 按结果与原因",
+      "type": "timeseries",
+      "description": "拨出槽运行期重拨尝试次数增量（汇总 slot=\"all\"，仅展示大于 0 的事件）。成功时 reason 为触发原因（closed/expired/open_error），失败时为错误分类。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 56,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (job,instance,tunnel,result,reason) (increase(gotun_tcpmux_redial_total{job=~\"$job\",instance=~\"$instance\",tunnel=~\"$tunnel\",slot=\"all\"}[$__rate_interval])) > 0",
+          "legendFormat": "{{instance}} · {{tunnel}} · {{result}} ({{reason}})",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "spanNulls": false,
+            "lineWidth": 1,
+            "fillOpacity": 60
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 25,
+      "title": "拨出槽重拨耗时 P95 / P50",
+      "type": "timeseries",
+      "description": "拨出槽单次重拨耗时 P95 与 P50（汇总 slot=\"all\"）。无重拨事件时面板为空。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 56,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (job,instance,tunnel,result,le) (rate(gotun_tcpmux_redial_duration_seconds_bucket{job=~\"$job\",instance=~\"$instance\",tunnel=~\"$tunnel\",slot=\"all\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} · {{tunnel}} · {{result}} P95",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.50, sum by (job,instance,tunnel,result,le) (rate(gotun_tcpmux_redial_duration_seconds_bucket{job=~\"$job\",instance=~\"$instance\",tunnel=~\"$tunnel\",slot=\"all\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} · {{tunnel}} · {{result}} P50",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "spanNulls": false,
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "showPoints": "auto"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 26,
+      "title": "拨出槽位 · 会话关闭",
+      "type": "timeseries",
+      "description": "按本地拨出槽号统计会话关闭次数增量（slot!=\"all\"，仅展示大于 0 的事件）。需开启 tcpmux_metric_slots。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 64,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (job,instance,tunnel,slot,reason) (increase(gotun_tcpmux_session_closes_total{job=~\"$job\",instance=~\"$instance\",tunnel=~\"$tunnel\",side=\"dial\",slot!=\"all\"}[$__rate_interval])) > 0",
+          "legendFormat": "{{instance}} · {{tunnel}} · #{{slot}} · {{reason}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "spanNulls": false,
+            "lineWidth": 1,
+            "fillOpacity": 60
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 27,
+      "title": "拨出槽位 · 重拨尝试",
+      "type": "timeseries",
+      "description": "按本地拨出槽号统计重拨尝试次数增量（slot!=\"all\"，仅展示大于 0 的事件）。需开启 tcpmux_metric_slots。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 64,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (job,instance,tunnel,slot,result,reason) (increase(gotun_tcpmux_redial_total{job=~\"$job\",instance=~\"$instance\",tunnel=~\"$tunnel\",slot!=\"all\"}[$__rate_interval])) > 0",
+          "legendFormat": "{{instance}} · {{tunnel}} · #{{slot}} · {{result}} ({{reason}})",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "spanNulls": false,
+            "lineWidth": 1,
+            "fillOpacity": 60
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
       "id": 22,
       "title": "Prometheus 抓取成功率 · 5 分钟",
       "type": "timeseries",
@@ -1110,7 +1355,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 56,
+        "y": 72,
         "w": 24,
         "h": 7
       },

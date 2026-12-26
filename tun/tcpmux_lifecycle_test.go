@@ -412,3 +412,211 @@ func TestTCPMuxKeepaliveTimeoutAndCloseSnapshot(t *testing.T) {
 	}
 	assertNoHighCardinalityLabels(t, r)
 }
+
+// blockingWriteConn 模拟底层 TCP 写入持续阻塞（如拥塞窗口跌至 1 且对端无进展），
+// 用来复现 Yamux recvLoop 在 sendNoWait 中触发 ErrConnectionWriteTimeout 的静默退出场景。
+type blockingWriteConn struct {
+	net.Conn
+	blockWrites atomic.Bool
+	unblockOnce sync.Once
+	unblockCh   chan struct{}
+}
+
+func newBlockingWriteConn(c net.Conn) *blockingWriteConn {
+	return &blockingWriteConn{Conn: c, unblockCh: make(chan struct{})}
+}
+
+func (c *blockingWriteConn) Write(b []byte) (int, error) {
+	if c.blockWrites.Load() {
+		<-c.unblockCh
+		return 0, net.ErrClosed
+	}
+	return c.Conn.Write(b)
+}
+
+func (c *blockingWriteConn) Close() error {
+	c.unblockOnce.Do(func() { close(c.unblockCh) })
+	return c.Conn.Close()
+}
+
+func TestTCPMuxWriteTimeoutSilentExitReason(t *testing.T) {
+	_, r := startMuxTest(t, 2)
+	serverRaw, clientRaw := net.Pipe()
+	defer clientRaw.Close()
+
+	bw := newBlockingWriteConn(serverRaw)
+	defer bw.Close()
+
+	sc := &StatsConn{Conn: bw, readCounter: NewCommonCounter("r", "accept"), writeCounter: NewCommonCounter("w", "accept")}
+	meta := newMuxSessionMeta("lab", "accept", -1, 0, sc)
+
+	srvCfg := newYamuxConfigWithMeta(meta)
+	srvCfg.EnableKeepAlive = false
+	srvCfg.ConnectionWriteTimeout = 80 * time.Millisecond
+
+	cliCfg := yamux.DefaultConfig()
+	cliCfg.EnableKeepAlive = false
+	cliCfg.ConnectionWriteTimeout = 2 * time.Second
+
+	srvSess, err := yamux.Server(sc, srvCfg)
+	if err != nil {
+		t.Fatalf("yamux.Server: %v", err)
+	}
+	defer srvSess.Close()
+
+	cliSess, err := yamux.Client(clientRaw, cliCfg)
+	if err != nil {
+		t.Fatalf("yamux.Client: %v", err)
+	}
+	defer cliSess.Close()
+
+	meta.attachSession(srvSess)
+	meta.watchClose(srvSess.CloseChan())
+
+	// 先建立一条正常流，随后阻塞服务端底层 Write 并填满 Yamux sendCh（默认缓冲 64）。
+	acceptCh := make(chan *yamux.Stream, 1)
+	go func() {
+		s, err := srvSess.AcceptStream()
+		if err == nil {
+			acceptCh <- s
+		}
+	}()
+
+	cliStream, err := cliSess.OpenStream()
+	if err != nil {
+		t.Fatalf("OpenStream: %v", err)
+	}
+	defer cliStream.Close()
+	srvStream := <-acceptCh
+
+	bw.blockWrites.Store(true)
+	for range 80 {
+		go func() { _, _ = srvStream.Write([]byte("x")) }()
+	}
+	time.Sleep(20 * time.Millisecond)
+
+	// 模拟 input_tcp.go 的 AcceptStream 循环：客户端发起新流后，服务端在 AcceptStream -> sendWindowUpdate
+	// 中命中 ErrConnectionWriteTimeout 并退出，随后先记录关闭快照再关闭会话（无写超时 Yamux 日志）。
+	acceptDone := make(chan error, 1)
+	go func() {
+		_, err := srvSess.AcceptStream()
+		if err != nil {
+			meta.recordSessionErr(err)
+		}
+		meta.recordClose("")
+		_ = srvSess.Close()
+		acceptDone <- err
+	}()
+
+	go func() { _, _ = cliSess.OpenStream() }()
+
+	select {
+	case err := <-acceptDone:
+		if !errors.Is(err, yamux.ErrConnectionWriteTimeout) {
+			t.Fatalf("AcceptStream err = %v, want ErrConnectionWriteTimeout", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待 AcceptStream 写超时退出超时")
+	}
+
+	if got := meta.closeReason(); got != muxCloseWriteTimeout {
+		t.Fatalf("静默写超时关闭原因 = %q, want %q", got, muxCloseWriteTimeout)
+	}
+	if got := muxCounterValue(t, r, "session_closes_total", map[string]string{
+		"tunnel": "lab", "side": "accept", "slot": "all", "reason": muxCloseWriteTimeout,
+	}); got != 1 {
+		t.Fatalf("write_timeout 指标 = %v, want 1", got)
+	}
+}
+
+func TestTCPMuxInvalidMsgTypeCloseReason(t *testing.T) {
+	_, r := startMuxTest(t, 2)
+	serverRaw, clientRaw := net.Pipe()
+	defer clientRaw.Close()
+
+	sc := &StatsConn{Conn: serverRaw, readCounter: NewCommonCounter("r", "accept"), writeCounter: NewCommonCounter("w", "accept")}
+	meta := newMuxSessionMeta("lab", "accept", -1, 0, sc)
+
+	srvCfg := newYamuxConfigWithMeta(meta)
+	srvCfg.EnableKeepAlive = false
+	srvSess, err := yamux.Server(sc, srvCfg)
+	if err != nil {
+		t.Fatalf("yamux.Server: %v", err)
+	}
+	meta.attachSession(srvSess)
+	meta.watchClose(srvSess.CloseChan())
+
+	// 构造版本合法(0)但消息类型非法(0x09)的 12 字节 Yamux 帧头，触发 recvLoop 返回 ErrInvalidMsgType。
+	badHdr := []byte{0x00, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00}
+	if _, err := clientRaw.Write(badHdr); err != nil {
+		t.Fatalf("write bad header: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for meta.closeReason() == "" && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if got := meta.closeReason(); got != muxCloseProtocol {
+		t.Fatalf("非法帧类型关闭原因 = %q, want %q", got, muxCloseProtocol)
+	}
+	if got := muxCounterValue(t, r, "session_closes_total", map[string]string{
+		"tunnel": "lab", "side": "accept", "slot": "all", "reason": muxCloseProtocol,
+	}); got != 1 {
+		t.Fatalf("protocol_error 指标 = %v, want 1", got)
+	}
+}
+
+func TestTCPMuxRemoteGoAwayCloseReason(t *testing.T) {
+	_, r := startMuxTest(t, 2)
+	serverRaw, clientRaw := net.Pipe()
+
+	srvCfg := yamux.DefaultConfig()
+	srvCfg.EnableKeepAlive = false
+	srvSess, err := yamux.Server(serverRaw, srvCfg)
+	if err != nil {
+		t.Fatalf("yamux.Server: %v", err)
+	}
+	defer srvSess.Close()
+
+	sc := &StatsConn{Conn: clientRaw, readCounter: NewCommonCounter("r", "dial"), writeCounter: NewCommonCounter("w", "dial")}
+	meta := newMuxSessionMeta("lab", "dial", 0, 1, sc)
+	cliCfg := newYamuxConfigWithMeta(meta)
+	cliCfg.EnableKeepAlive = false
+	cliSess, err := yamux.Client(sc, cliCfg)
+	if err != nil {
+		t.Fatalf("yamux.Client: %v", err)
+	}
+	meta.attachSession(cliSess)
+	meta.watchClose(cliSess.CloseChan())
+	y := &TCPYamuxSession{session: cliSess, conn: sc, meta: meta}
+
+	if err := srvSess.GoAway(); err != nil {
+		t.Fatalf("GoAway: %v", err)
+	}
+	// 等待客户端收到 GoAway 并尝试开流触发 ErrRemoteGoAway。
+	var openErr error
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		s, err := y.open(0)
+		if err != nil {
+			openErr = err
+			break
+		}
+		_ = s.Close()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !errors.Is(openErr, yamux.ErrRemoteGoAway) {
+		t.Fatalf("openErr = %v, want ErrRemoteGoAway", openErr)
+	}
+
+	_ = y.closeWithReason(muxCloseOpenError)
+	if got := meta.closeReason(); got != muxCloseGoAway {
+		t.Fatalf("远端 GoAway 关闭原因 = %q, want %q", got, muxCloseGoAway)
+	}
+	if got := muxCounterValue(t, r, "session_closes_total", map[string]string{
+		"tunnel": "lab", "side": "dial", "slot": "0", "reason": muxCloseGoAway,
+	}); got != 1 {
+		t.Fatalf("goaway 指标 = %v, want 1", got)
+	}
+}

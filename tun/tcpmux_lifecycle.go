@@ -72,6 +72,7 @@ type muxSessionMeta struct {
 	createdAt  time.Time
 	conn       *StatsConn
 	socket     atomic.Pointer[muxSocket]
+	session    atomic.Pointer[yamux.Session]
 
 	mu           sync.Mutex
 	tunnel       string
@@ -81,6 +82,7 @@ type muxSessionMeta struct {
 	yamuxReason  string
 	yamuxDetail  string
 	yamuxAt      time.Time
+	sessionErr   error
 	finalReason  string
 	closedOnce   sync.Once
 }
@@ -130,6 +132,24 @@ func (m *muxSessionMeta) attachSocket(s *muxSocket) {
 		return
 	}
 	m.socket.Store(s)
+}
+
+func (m *muxSessionMeta) attachSession(s *yamux.Session) {
+	if m == nil || s == nil {
+		return
+	}
+	m.session.Store(s)
+}
+
+func (m *muxSessionMeta) recordSessionErr(err error) {
+	if m == nil || err == nil || errors.Is(err, yamux.ErrSessionShutdown) {
+		return
+	}
+	m.mu.Lock()
+	if m.sessionErr == nil {
+		m.sessionErr = err
+	}
+	m.mu.Unlock()
 }
 
 func (m *muxSessionMeta) markCloseReason(reason string) {
@@ -222,7 +242,19 @@ func (m *muxSessionMeta) recordClose(hint string) string {
 		marked := m.markedReason
 		yamuxReason := m.yamuxReason
 		yamuxDetail := m.yamuxDetail
+		sessionErr := m.sessionErr
 		m.mu.Unlock()
+
+		// 当 Yamux 在未写错误日志的路径下静默退出（如 recvLoop 触发 ErrConnectionWriteTimeout
+		// 或 ErrInvalidMsgType），从已关闭会话补取内部 shutdownErr，避免落入 unknown。
+		if sessionErr == nil &&
+			marked != muxCloseActive && marked != muxCloseExpired &&
+			hint != muxCloseActive && hint != muxCloseExpired {
+			if extracted := extractYamuxShutdownErr(m.session.Load()); extracted != nil {
+				sessionErr = extracted
+				m.recordSessionErr(extracted)
+			}
+		}
 
 		var readErr, writeErr error
 		var rxBytes, txBytes uint64
@@ -239,7 +271,7 @@ func (m *muxSessionMeta) recordClose(hint string) string {
 			}
 		}
 
-		reason := resolveCloseReason(marked, hint, yamuxReason, readErr, writeErr)
+		reason := resolveCloseReason(marked, hint, yamuxReason, sessionErr, readErr, writeErr)
 
 		m.mu.Lock()
 		m.finalReason = reason
@@ -312,6 +344,9 @@ func (m *muxSessionMeta) recordClose(hint string) string {
 		if yamuxDetail != "" {
 			fields["yamux_detail"] = yamuxDetail
 		}
+		if sessionErr != nil {
+			fields["session_err"] = sessionErr.Error()
+		}
 		if readErr != nil {
 			fields["last_read_err"] = readErr.Error()
 		}
@@ -346,7 +381,7 @@ func (m *muxSessionMeta) recordClose(hint string) string {
 	return m.closeReason()
 }
 
-func resolveCloseReason(marked, hint, yamuxReason string, readErr, writeErr error) string {
+func resolveCloseReason(marked, hint, yamuxReason string, sessionErr, readErr, writeErr error) string {
 	if marked == muxCloseActive || marked == muxCloseExpired {
 		return marked
 	}
@@ -355,6 +390,9 @@ func resolveCloseReason(marked, hint, yamuxReason string, readErr, writeErr erro
 	}
 	if yamuxReason != "" {
 		return yamuxReason
+	}
+	if r := classifyYamuxSessionErr(sessionErr); r != "" {
+		return r
 	}
 	if r := classifyIOErr(writeErr, true); r != "" {
 		return r
@@ -371,11 +409,61 @@ func resolveCloseReason(marked, hint, yamuxReason string, readErr, writeErr erro
 	return muxCloseUnknown
 }
 
+func extractYamuxShutdownErr(s *yamux.Session) error {
+	if s == nil || !s.IsClosed() {
+		return nil
+	}
+	// 会话已关闭时 AcceptStream 不会阻塞；若 acceptCh 仍有残留流则清理后继续读取 shutdownErr。
+	for range 64 {
+		stream, err := s.AcceptStream()
+		if err != nil {
+			if errors.Is(err, yamux.ErrSessionShutdown) {
+				return nil
+			}
+			return err
+		}
+		if stream != nil {
+			_ = stream.Close()
+		}
+	}
+	return nil
+}
+
+func classifyYamuxSessionErr(err error) string {
+	if err == nil || errors.Is(err, yamux.ErrSessionShutdown) {
+		return ""
+	}
+	switch {
+	case errors.Is(err, yamux.ErrKeepAliveTimeout):
+		return muxCloseKeepalive
+	case errors.Is(err, yamux.ErrConnectionWriteTimeout):
+		return muxCloseWriteTimeout
+	case errors.Is(err, yamux.ErrRemoteGoAway):
+		return muxCloseGoAway
+	case errors.Is(err, yamux.ErrInvalidVersion),
+		errors.Is(err, yamux.ErrInvalidMsgType),
+		errors.Is(err, yamux.ErrDuplicateStream),
+		errors.Is(err, yamux.ErrRecvWindowExceeded),
+		errors.Is(err, yamux.ErrUnexpectedFlag),
+		errors.Is(err, yamux.ErrStreamsExhausted):
+		return muxCloseProtocol
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "go away") ||
+		strings.Contains(lower, "yamux protocol error") ||
+		strings.Contains(lower, "remote yamux internal error") {
+		return muxCloseGoAway
+	}
+	return classifyIOErr(err, false)
+}
+
 func classifyYamuxLog(msg string) string {
 	lower := strings.ToLower(msg)
 	switch {
 	case strings.Contains(lower, "keepalive failed"):
 		return muxCloseKeepalive
+	case strings.Contains(lower, "connection write timeout"):
+		return muxCloseWriteTimeout
 	case strings.Contains(lower, "failed to write header"), strings.Contains(lower, "failed to write body"):
 		if strings.Contains(lower, "timeout") {
 			return muxCloseWriteTimeout
@@ -402,7 +490,8 @@ func classifyYamuxLog(msg string) string {
 		return muxCloseGoAway
 	case strings.Contains(lower, "invalid protocol version"),
 		strings.Contains(lower, "duplicate stream"),
-		strings.Contains(lower, "backlog exceeded"),
+		strings.Contains(lower, "receive window exceeded"),
+		strings.Contains(lower, "unexpected flag"),
 		strings.Contains(lower, "aborted stream open"),
 		strings.Contains(lower, "syn tracking"),
 		strings.Contains(lower, "without inflight syn"):

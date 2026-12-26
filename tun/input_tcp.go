@@ -106,6 +106,7 @@ func (p *inputTCP) handleConn(raw net.Conn) {
 		p.sessionMu.Unlock()
 	}()
 	socket := currentMuxMonitor.Load().attach(p.name, "accept", -1, conn, session.CloseChan())
+	meta.attachSession(session)
 	meta.attachSocket(socket)
 	meta.watchClose(session.CloseChan())
 	defer func() {
@@ -125,6 +126,9 @@ func (p *inputTCP) handleConn(raw net.Conn) {
 	for {
 		stream, err := session.AcceptStream()
 		if err != nil || p.closed.Load() {
+			if err != nil && !p.closed.Load() {
+				meta.recordSessionErr(err)
+			}
 			return
 		}
 		go p.OnNewStream(&TCPYamuxStream{Stream: stream})

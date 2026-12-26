@@ -30,6 +30,9 @@ func (p *TCPYamuxSession) open(purpose int) (core.IStream, error) {
 	}
 	stream, err := p.session.OpenStream()
 	if err != nil {
+		if p.meta != nil {
+			p.meta.recordSessionErr(err)
+		}
 		return nil, err
 	}
 	if p.socket != nil {
@@ -103,6 +106,7 @@ func dialTCPYamuxBuilder(ctx context.Context, addr string, config string, readCo
 		conn.Close()
 		return nil, err
 	}
+	meta.attachSession(session)
 	meta.watchClose(session.CloseChan())
 	logrus.WithFields(logrus.Fields{
 		"tunnel":     dm.tunnel,
