@@ -67,11 +67,9 @@
     const inputProtoOptions = options([...protocols, "socks5x"]);
     const outputProtoOptions = options(protocols);
 
-    function buildMuxFrameExtend() {
-        return JSON.stringify({
-            mux_conn: 10,
-            frame_header_enable: true,
-        });
+    function buildMuxFrameExtend(proto) {
+        const pool = proto === "tcp_mux" ? { mux_min_conn: 2, mux_max_conn: 50 } : { mux_conn: 10 };
+        return JSON.stringify({ ...pool, frame_header_enable: true });
     }
 
     // 接收侧（in）没有 mux 连接池，mux_conn 无意义，仅需开启帧头以对齐拨出侧
@@ -149,13 +147,13 @@
         reconnect_retry_interval_ms: 500, reconnect_max_retries: 20, enable_auto_reconnect: true,
     });
 
-    function getSideDefaults(side, proto, mode, kcpxProtoCfg, muxFrameExtend) {
+    function getSideDefaults(side, proto, mode, kcpxProtoCfg) {
         proto = normalizeProto(proto);
         mode = normalizeMode(mode);
         // frpc 的入口和 frps 的出口分别使用拨出侧和接收侧的配置。
         const dial = side === "out" ? mode !== "frps" : mode === "frpc";
         const mux = ["tcp_mux", "kcp_mux", "kcpx_mux", "quic"].includes(proto);
-        const extend = mux ? (dial ? muxFrameExtend : buildFrameOnlyExtend()) : "";
+        const extend = mux ? (dial ? buildMuxFrameExtend(proto) : buildFrameOnlyExtend()) : "";
         const configs = {
             tcp: '{"head":""}',
             udp: '{"timeout":90}',

@@ -45,6 +45,7 @@ func (s *Frpc) Run() error {
 		return err
 	}
 	if err := s.runStage("output", s.output.Run); err != nil {
+		_ = s.worker.Close()
 		return err
 	}
 	s.SetStatus("ctx run...")

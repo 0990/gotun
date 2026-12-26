@@ -1345,6 +1345,104 @@
       }
     },
     {
+      "id": 28,
+      "title": "拨出池 · 连接状态",
+      "type": "timeseries",
+      "description": "就绪、建连、排空和关闭中的底层连接。heavy 和 congested 是就绪连接的子集。min、max 为配置上下限。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 72,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gotun_tcpmux_pool_connections{job=~\"$job\",instance=~\"$instance\",tunnel=~\"$tunnel\"}",
+          "legendFormat": "{{instance}} · {{tunnel}} · {{state}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "spanNulls": false,
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "stepAfter"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
+      "id": 29,
+      "title": "拨出池 · 调整事件累计",
+      "type": "timeseries",
+      "description": "按动作和原因查看进程内累计值。grow 为扩容尝试，ready 为成功，drain 为开始排空，retire 为回收，suppress 为暂缓扩容。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 72,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "gotun_tcpmux_pool_events_total{job=~\"$job\",instance=~\"$instance\",tunnel=~\"$tunnel\"}",
+          "legendFormat": "{{instance}} · {{tunnel}} · {{action}} · {{reason}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "spanNulls": false,
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "lineInterpolation": "stepAfter"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      }
+    },
+    {
       "id": 22,
       "title": "Prometheus 抓取成功率 · 5 分钟",
       "type": "timeseries",
@@ -1355,7 +1453,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 72,
+        "y": 80,
         "w": 24,
         "h": 7
       },

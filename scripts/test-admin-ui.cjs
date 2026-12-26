@@ -133,6 +133,13 @@ const server = http.createServer(async (req, res) => {
                 probeCount++;
                 return json(res, { code: 200 });
             }
+            if (url.pathname === "/api/tunnel/stream") {
+                res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+                res.write("event: snapshot\ndata: " + JSON.stringify({ tunnels: { list: records.tunnel } }) + "\n\n");
+                const list = records.tunnel.map((row, i) => i ? row : { ...row, tags: ["推送标签"] });
+                res.write("event: tunnels\ndata: " + JSON.stringify({ list }) + "\n\n");
+                return;
+            }
             if (url.pathname === "/api/tunnel/mtr/stream") {
                 res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
                 res.write(
@@ -1218,6 +1225,21 @@ async function main() {
         await page.getByRole("button", { name: "新建隧道", exact: true }).click();
         await page.locator(".g-form-panel").waitFor();
         assert.equal(await page.locator(".g-field input").first().inputValue(), "tcp客户端");
+        await page.locator(".g-advanced summary").click();
+        const minimum = page.getByLabel("出口最小连接数");
+        const maximum = page.getByLabel("出口最大连接数");
+        assert.equal(await minimum.inputValue(), "2");
+        assert.equal(await maximum.inputValue(), "50");
+        assert.equal(await page.getByLabel("入口最小连接数").count(), 0);
+        const ext = page.locator(".g-advanced textarea").last();
+        await ext.fill('{"mux_conn":10,"auto_expire":30}');
+        assert.equal(await minimum.inputValue(), "10");
+        assert.equal(await maximum.inputValue(), "10");
+        await minimum.fill("3");
+        await minimum.blur();
+        assert.deepEqual(JSON.parse(await ext.inputValue()), {mux_min_conn:3,mux_max_conn:10,auto_expire:30});
+        await ext.fill('{"mux_min_conn":2,"mux_max_conn":50,"frame_header_enable":true}');
+        await overflow();
         await page.getByRole("button", { name: "保存配置", exact: true }).click();
         await page.locator(".g-card").getByText("tcp客户端", { exact: true }).waitFor();
         const created = writes.find(w => w.kind === "tunnel" && w.action === "create").payload;
@@ -1225,7 +1247,13 @@ async function main() {
         assert.equal(created.input, "tcp@0.0.0.0:4000");
         assert.equal(created.output, "tcp_mux@127.0.0.1:9999");
         assert.equal(created.out_crypt_key, "goodweather");
-        assert.deepEqual(JSON.parse(created.out_extend), { mux_conn: 10, frame_header_enable: true });
+        assert.deepEqual(JSON.parse(created.out_extend), { mux_min_conn: 2, mux_max_conn: 50, frame_header_enable: true });
+        // 实际通过 EventSource 接收列表变化，确认合并后的标签筛选同步更新。
+        await page.locator(".g-refresh-mode").click();
+        await page.locator(".g-refresh-control.is-live").waitFor();
+        await page.locator(".g-tag-filter").filter({ hasText: "推送标签" }).waitFor();
+        await page.locator(".g-refresh-mode").click();
+        assert.equal(await page.locator(".g-refresh-mode").getAttribute("aria-checked"), "false");
         await page.route("**/api/auth/session", (route) =>
             route.fulfill({ json: { code: 200, data: { authenticated: false } } }),
         );

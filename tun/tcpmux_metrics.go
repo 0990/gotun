@@ -51,13 +51,15 @@ type muxSocket struct {
 }
 
 type muxMonitor struct {
-	detail                            int
-	readInfo                          func(net.Conn) (muxTCPInfo, error)
-	mu                                sync.Mutex
-	sockets                           map[*muxSocket]struct{}
-	opens, probes, redialDuration     *prometheus.HistogramVec
-	rx, tx, retrans, failures         *prometheus.CounterVec
-	closes, redials                   *prometheus.CounterVec
+	pools                         map[*tcpMuxPool]poolSnapshot
+	poolEvents                    *prometheus.CounterVec
+	detail                        int
+	readInfo                      func(net.Conn) (muxTCPInfo, error)
+	mu                            sync.Mutex
+	sockets                       map[*muxSocket]struct{}
+	opens, probes, redialDuration *prometheus.HistogramVec
+	rx, tx, retrans, failures     *prometheus.CounterVec
+	closes, redials               *prometheus.CounterVec
 }
 
 var muxLabels = []string{"tunnel", "side", "slot"}
@@ -67,6 +69,7 @@ func muxDesc(name, help string, extra ...string) *prometheus.Desc {
 }
 
 var (
+	muxPoolSize    = prometheus.NewDesc("gotun_tcpmux_pool_connections", "拨出池各状态的连接数及配置上下限", []string{"tunnel", "state"}, nil)
 	muxConnections = muxDesc("connections", "当前底层连接数")
 	muxActive      = muxDesc("active_streams", "当前活跃逻辑流数", "purpose")
 	muxPending     = muxDesc("pending_opens", "已选中连接且正在打开的逻辑流数", "purpose")
@@ -88,6 +91,10 @@ func StartTCPMuxMetrics(reg prometheus.Registerer, detail int) func() {
 		return prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "gotun_tcpmux_" + name, Help: help, Buckets: []float64{.001, .005, .01, .025, .05, .1, .2, .5, 1, 2, 5, 10}}, labels)
 	}
 	m := &muxMonitor{
+		pools: make(map[*tcpMuxPool]poolSnapshot),
+		poolEvents: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gotun_tcpmux_pool_events_total", Help: "TCPMux 连接池调整事件次数",
+		}, []string{"tunnel", "action", "reason"}),
 		sockets: make(map[*muxSocket]struct{}), detail: min(64, max(0, detail)), readInfo: readMuxTCPInfo,
 		rx:       counter("received_bytes_total", "底层连接读取的字节数"),
 		tx:       counter("sent_bytes_total", "底层连接写入的字节数"),
@@ -102,7 +109,7 @@ func StartTCPMuxMetrics(reg prometheus.Registerer, detail int) func() {
 		probes:         histogram("probe_duration_seconds", "帧探测耗时，含失败前等待时间", "tunnel", "slot", "result"),
 		redialDuration: histogram("redial_duration_seconds", "拨出槽单次重拨耗时", "tunnel", "slot", "result"),
 	}
-	collectors := []prometheus.Collector{m, m.rx, m.tx, m.retrans, m.failures, m.closes, m.redials, m.opens, m.probes, m.redialDuration}
+	collectors := []prometheus.Collector{m, m.poolEvents, m.rx, m.tx, m.retrans, m.failures, m.closes, m.redials, m.opens, m.probes, m.redialDuration}
 	reg.MustRegister(collectors...)
 	currentMuxMonitor.Store(m)
 	stop, stopped := make(chan struct{}), make(chan struct{})
@@ -335,12 +342,28 @@ func (a *muxAggregate) add(s *muxSocket, now time.Time) {
 }
 
 func (m *muxMonitor) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{muxConnections, muxActive, muxPending, muxRTT, muxCWND, muxQueue, muxPeak, muxDelivery, muxLastOK, muxValid} {
+	for _, d := range []*prometheus.Desc{muxPoolSize, muxConnections, muxActive, muxPending, muxRTT, muxCWND, muxQueue, muxPeak, muxDelivery, muxLastOK, muxValid} {
 		ch <- d
 	}
 }
 
 func (m *muxMonitor) Collect(ch chan<- prometheus.Metric) {
+	// frpc 的两个拨出池可能同名，按隧道汇总。抓取只读缓存，不进入选槽路径。
+	pools := map[string]poolSnapshot{}
+	m.mu.Lock()
+	for p, stats := range m.pools {
+		total := pools[p.out.name]
+		for i, n := range stats {
+			total[i] += n
+		}
+		pools[p.out.name] = total
+	}
+	m.mu.Unlock()
+	for name, stats := range pools {
+		for i, n := range stats {
+			ch <- prometheus.MustNewConstMetric(muxPoolSize, prometheus.GaugeValue, float64(n), name, poolStateLabels[i])
+		}
+	}
 	now := time.Now()
 	groups := map[muxKey]*muxAggregate{}
 	for _, s := range m.snapshot() {
@@ -383,4 +406,37 @@ func (m *muxMonitor) Collect(ch chan<- prometheus.Metric) {
 			emit(muxDelivery, float64(a.delivery))
 		}
 	}
+}
+
+var poolStateLabels = [...]string{"min", "max", "ready", "connecting", "draining", "closing", "heavy", "congested"}
+
+type poolSnapshot [len(poolStateLabels)]int
+
+func (p *tcpMuxPool) publish() {
+	m := p.monitor
+	if m == nil {
+		return
+	}
+	stats := poolSnapshot{p.out.poolNum, p.out.extend.MuxMaxConn}
+	for _, s := range p.slots {
+		switch s.state {
+		case poolReady:
+			stats[2]++
+			if s.heavy {
+				stats[6]++
+			}
+			if s.congested {
+				stats[7]++
+			}
+		case poolConnecting:
+			stats[3]++
+		case poolDraining:
+			stats[4]++
+		case poolClosing:
+			stats[5]++
+		}
+	}
+	m.mu.Lock()
+	m.pools[p] = stats
+	m.mu.Unlock()
 }

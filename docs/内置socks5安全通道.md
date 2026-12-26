@@ -18,7 +18,7 @@
   "out_proto_cfg": "{\"head\":\"\"}",
   "out_crypt_mode": "gcm",
   "out_crypt_key": "goodweather",
-  "out_extend": "{\"mux_conn\":10}"
+  "out_extend": "{\"mux_min_conn\":2,\"mux_max_conn\":50}"
 }
 ```
 一个作为服务端，放置在192.168.1.30机器中：

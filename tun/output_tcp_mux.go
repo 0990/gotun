@@ -13,10 +13,11 @@ import (
 )
 
 type TCPYamuxSession struct {
-	session *yamux.Session
-	conn    *StatsConn
-	socket  *muxSocket
-	meta    *muxSessionMeta
+	session       *yamux.Session
+	businessBytes atomic.Uint64
+	conn          *StatsConn
+	socket        *muxSocket
+	meta          *muxSessionMeta
 }
 
 func (p *TCPYamuxSession) OpenStream() (core.IStream, error) {
@@ -62,9 +63,27 @@ func (p *TCPYamuxSession) closeWithReason(reason string) error {
 
 type TCPYamuxStream struct {
 	*yamux.Stream
-	socket   *muxSocket
-	purpose  int
-	released atomic.Bool
+	socket        *muxSocket
+	purpose       int
+	released      atomic.Bool
+	businessBytes *atomic.Uint64
+}
+
+// 只累计动态池拨出端的业务载荷，探测、测速和 Yamux 保活不参与扩容。
+func (c *TCPYamuxStream) Read(b []byte) (int, error) {
+	n, err := c.Stream.Read(b)
+	if c.businessBytes != nil && n > 0 {
+		c.businessBytes.Add(uint64(n))
+	}
+	return n, err
+}
+
+func (c *TCPYamuxStream) Write(b []byte) (int, error) {
+	n, err := c.Stream.Write(b)
+	if c.businessBytes != nil && n > 0 {
+		c.businessBytes.Add(uint64(n))
+	}
+	return n, err
 }
 
 func (c *TCPYamuxStream) Close() error {

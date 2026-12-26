@@ -71,6 +71,7 @@ func (s *Server) Run() error {
 		s.input.SetOnNewStream(s.handleInputStream)
 		return s.input.Run()
 	}); err != nil {
+		s.closeOutput()
 		return err
 	}
 	s.SetStatus("running")

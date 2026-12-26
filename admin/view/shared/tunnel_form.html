@@ -54,6 +54,17 @@
                     <label class="g-field"><span>{{ side.label }}密钥</span>
                         <i-input v-model="form[side.crypt + '_key']" placeholder="" type="password"></i-input>
                     </label>
+                    <template v-if="isTCPMuxDial(side.id)">
+                        <label class="g-field"><span>{{ side.label }}最小连接数</span>
+                            <input class="ivu-input" type="number" required min="1" step="1" :aria-label="side.label + '最小连接数'"
+                                :value="poolBounds(side.id).mux_min_conn" @change="setPoolBound(side.id, 'mux_min_conn', $event.target.value)">
+                        </label>
+                        <label class="g-field"><span>{{ side.label }}最大连接数</span>
+                            <input class="ivu-input" type="number" required min="1" step="1" :aria-label="side.label + '最大连接数'"
+                                :value="poolBounds(side.id).mux_max_conn" @change="setPoolBound(side.id, 'mux_max_conn', $event.target.value)">
+                        </label>
+                        <small class="g-form-full">TCPMux 启动时预建最小连接数，按业务负载调整。两项相同可固定连接数。</small>
+                    </template>
                     <label class="g-field g-form-full"><span>{{ side.label }}扩展配置</span>
                         <i-input v-model="form[side.id + '_extend']" type="textarea"
                             :autosize="{ minRows: 2, maxRows: 8 }" placeholder="JSON 配置"></i-input>
@@ -187,9 +198,31 @@ module.exports = {
         },
         syncDefaults(side) {
             const defaults = helper.getSideDefaults(side, this.form[side + "_proto"], this.form.mode,
-                helper.kcpxDefaults, helper.buildMuxFrameExtend());
+                helper.kcpxDefaults);
             this.form[side + "_proto_cfg"] = defaults.protoCfg;
             this.form[side + "_extend"] = defaults.extend;
+        },
+        isTCPMuxDial(side) {
+            return this.form[side + "_proto"] === "tcp_mux" &&
+                (side === "out" ? this.form.mode !== "frps" : this.form.mode === "frpc");
+        },
+        // 扩展 JSON 是唯一数据源，保留帧头、探测参数和未知字段。
+        poolBounds(side) {
+            let ext;
+            try { ext = JSON.parse(this.form[side + "_extend"].trim() || "{}"); }
+            catch { return {}; }
+            if (!ext || typeof ext !== "object" || Array.isArray(ext)) return {};
+            const legacy = !("mux_min_conn" in ext) && !("mux_max_conn" in ext) && "mux_conn" in ext;
+            if (!("mux_min_conn" in ext)) ext.mux_min_conn = legacy ? ext.mux_conn : 2;
+            if (!("mux_max_conn" in ext)) ext.mux_max_conn = legacy ? ext.mux_conn : 50;
+            delete ext.mux_conn;
+            return ext;
+        },
+        setPoolBound(side, key, value) {
+            const ext = this.poolBounds(side);
+            if (!(key in ext)) return this.showError("请先修正 TCPMux 扩展配置 JSON");
+            ext[key] = Number(value);
+            this.form[side + "_extend"] = JSON.stringify(ext);
         },
         buildPayload() {
             const { in_proto, in_addr, out_proto, out_addr, ...payload } = this.form;
@@ -217,6 +250,16 @@ module.exports = {
                 return;
             }
             const payload = this.buildPayload();
+            for (const side of this.sides) {
+                if (!this.isTCPMuxDial(side.id)) continue;
+                const ext = this.poolBounds(side.id);
+                const { mux_min_conn: min, mux_max_conn: max } = ext;
+                if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min < 1 || min > max) {
+                    this.showError(side.label + " TCPMux 扩展配置须为 JSON 对象，连接数须为正整数且最小值不能超过最大值");
+                    return;
+                }
+                payload[side.id + "_extend"] = JSON.stringify(ext);
+            }
             this.saving = true;
             this.axios
                 .post(this.creating ? "/api/tunnel/create" : "/api/tunnel/edit", payload)

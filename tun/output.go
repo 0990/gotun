@@ -54,7 +54,12 @@ func NewOutput(name string, output string, config string, extendStr string, read
 		return nil, err
 	}
 
-	extend, err := parseExtend(extendStr)
+	var extend Extend
+	if proto == TcpMux {
+		extend, err = parseTCPMuxExtend(extendStr)
+	} else {
+		extend, err = parseExtend(extendStr)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -84,12 +89,14 @@ func NewOutput(name string, output string, config string, extendStr string, read
 	}
 
 	o := &Output{
-		tcpMux:     proto == TcpMux,
 		makeStream: makeStream, makeStreamMaker: makeStreamMaker,
 		name: name, addr: addr, config: config, extend: extend,
 		poolNum: extend.MuxConn, autoExpire: extend.AutoExpire,
 		readCounter: readCounter, writeCounter: writeCounter,
 		quality: NewQualityTracker(name, addr, readCounter, writeCounter, extend.FrameHeaderEnable, extend.ProbeWindowSize),
+	}
+	if proto == TcpMux {
+		o.poolNum = extend.MuxMinConn
 	}
 	if err := o.CheckCfg(); err != nil {
 		return nil, err
@@ -97,11 +104,14 @@ func NewOutput(name string, output string, config string, extendStr string, read
 	for k := range o.poolNum {
 		o.makerPools = append(o.makerPools, &streamMakerContainer{name: o.name, slot: k})
 	}
+	if proto == TcpMux {
+		o.pool = newTCPMuxPool(o)
+	}
 	return o, nil
 }
 
 type Output struct {
-	tcpMux          bool
+	pool            *tcpMuxPool
 	makeStreamMaker makeStreamMakerFunc
 	makeStream      makeStreamFunc
 
@@ -110,14 +120,14 @@ type Output struct {
 	name   string
 	extend Extend
 
-	poolNum    int //此值>0时，会预先生成muxConnNum个连接，用于后续的多路复用，<=0时，每次都会新建连接
+	poolNum    int // 预建连接数，TCPMux 对应最小连接数
 	makerPools []*streamMakerContainer
 	poolIdx    atomic.Uint32
 
 	autoExpire    int //此值>0，当makerPool中的连接时间（秒）达到此值时，会重建连接
 	redialBackoff time.Duration
 
-	close int32
+	close atomic.Bool
 
 	readCounter  stats.Counter
 	writeCounter stats.Counter
@@ -140,9 +150,12 @@ func (p *Output) CheckCfg() error {
 func (p *Output) Run() error {
 	for _, w := range p.makerPools {
 		w.SetMaker(p.waitCreateStreamMakerForSlot(w, false, ""), p.autoExpire)
-		if atomic.LoadInt32(&p.close) > 0 {
+		if p.close.Load() {
 			return errors.New("出口已关闭")
 		}
+	}
+	if p.pool != nil {
+		return p.pool.start()
 	}
 	connStreamGauge.Reset()
 	return nil
@@ -174,7 +187,7 @@ func (p *Output) getStream(trackQuality bool, purpose string) (stream core.IStre
 	defer func() {
 		duration := time.Since(now).Seconds()
 		openStreamHistogram.WithLabelValues(status).Observe(duration)
-		if m := currentMuxMonitor.Load(); p.tcpMux && m != nil {
+		if m := currentMuxMonitor.Load(); p.pool != nil && m != nil {
 			result := "success"
 			if err != nil {
 				result = "error"
@@ -189,6 +202,9 @@ func (p *Output) getStream(trackQuality bool, purpose string) (stream core.IStre
 	if p.makeStream != nil {
 		status = purpose + "makeStream"
 		stream, err = p.makeStream(p.addr, p.config, p.readCounter, p.writeCounter)
+	} else if p.pool != nil {
+		status = purpose + "openStream"
+		stream, err = p.pool.open(kind)
 	} else {
 		if p.poolNum <= 0 {
 			return nil, errors.New("poolnum<=0")
@@ -205,11 +221,7 @@ func (p *Output) getStream(trackQuality bool, purpose string) (stream core.IStre
 			logrus.WithError(err).Warn("等待创建复用连接失败")
 		} else {
 			connStreamGauge.WithLabelValues(util.ToString(idx)).Inc()
-			if y, ok := maker.(*TCPYamuxSession); ok {
-				stream, err = y.open(kind)
-			} else {
-				stream, err = maker.OpenStream()
-			}
+			stream, err = maker.OpenStream()
 			if err != nil {
 				p.makerPools[idx].invalidate(maker)
 			}
@@ -264,7 +276,7 @@ func (p *Output) waitStreamMakerCreated() (int, core.IStreamMaker, error) {
 			return -1, nil, errors.New("waitStreamMakerCreated timeout")
 		}
 
-		if atomic.LoadInt32(&p.close) > 0 {
+		if p.close.Load() {
 			return -1, nil, errors.New("output closed")
 		}
 
@@ -302,19 +314,19 @@ func (p *Output) waitCreateStreamMakerForSlot(w *streamMakerContainer, isRedial 
 	}
 
 	for {
-		if atomic.LoadInt32(&p.close) > 0 {
+		if p.close.Load() {
 			return nil
 		}
 		attempt++
 		attemptStart := time.Now()
 		ctx := context.Background()
-		if p.tcpMux && w != nil {
-			ctx = withMuxDialMeta(ctx, p.name, slot, targetGen)
+		if p.pool != nil && w != nil {
+			ctx = withMuxDialMeta(p.pool.ctx, p.name, slot, targetGen)
 		}
 		logrus.Debug("creating StreamMaker....")
 		if conn, err := p.makeStreamMaker(ctx, p.addr, p.config, p.readCounter, p.writeCounter); err == nil {
 			logrus.Debug("creating StreamMaker ok")
-			if p.tcpMux && isRedial {
+			if p.pool != nil && isRedial {
 				dur := time.Since(attemptStart)
 				currentMuxMonitor.Load().recordRedial(p.name, slot, "success", trigger, dur)
 				logrus.WithFields(logrus.Fields{
@@ -330,10 +342,10 @@ func (p *Output) waitCreateStreamMakerForSlot(w *streamMakerContainer, isRedial 
 			return conn
 		} else {
 			//如果关闭了，就不再重连
-			if atomic.LoadInt32(&p.close) > 0 {
+			if p.close.Load() {
 				return nil
 			}
-			if p.tcpMux && isRedial {
+			if p.pool != nil && isRedial {
 				dur := time.Since(attemptStart)
 				reason := classifyRedialError(err)
 				currentMuxMonitor.Load().recordRedial(p.name, slot, "error", reason, dur)
@@ -350,13 +362,25 @@ func (p *Output) waitCreateStreamMakerForSlot(w *streamMakerContainer, isRedial 
 			} else {
 				logrus.Warn("re-connecting:", err)
 			}
-			time.Sleep(backoff)
+			if p.pool == nil {
+				time.Sleep(backoff)
+			} else {
+				select {
+				case <-p.pool.ctx.Done():
+					return nil
+				case <-time.After(backoff):
+				}
+			}
 		}
 	}
 }
 
 func (p *Output) Close() error {
-	atomic.AddInt32(&p.close, 1)
+	p.close.Store(true)
+	if p.pool != nil {
+		p.pool.stop()
+		return nil
+	}
 	for _, v := range p.makerPools {
 		err := v.Close()
 		if err != nil {

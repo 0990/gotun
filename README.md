@@ -83,7 +83,7 @@ stclient 把流量加密后经公网发往 44.55.66.77:B，stserver 解密后转
   "out_proto_cfg": "{\"head\":\"\"}",
   "out_crypt_mode": "gcm",
   "out_crypt_key": "goodweather",
-  "out_extend": "{\"mux_conn\":10}"
+  "out_extend": "{\"mux_min_conn\":2,\"mux_max_conn\":50}"
 }
 ```
 一个作为服务端，部署在44.55.66.77上：

@@ -17,6 +17,7 @@ import (
 
 const (
 	muxCloseActive       = "active_close"
+	muxCloseScaleDown    = "scale_down"
 	muxCloseExpired      = "expired"
 	muxCloseKeepalive    = "keepalive_timeout"
 	muxCloseOpenError    = "open_error"
@@ -157,8 +158,8 @@ func (m *muxSessionMeta) markCloseReason(reason string) {
 		return
 	}
 	m.mu.Lock()
-	// active_close / expired 表示本端有意关闭，不被后续被动错误覆盖。
-	if m.markedReason != muxCloseActive && m.markedReason != muxCloseExpired {
+	// 主动关闭、过期或缩容表示本端有意关闭，不被后续被动错误覆盖。
+	if !intentionalMuxClose(m.markedReason) {
 		m.markedReason = reason
 	}
 	m.mu.Unlock()
@@ -248,8 +249,8 @@ func (m *muxSessionMeta) recordClose(hint string) string {
 		// 当 Yamux 在未写错误日志的路径下静默退出（如 recvLoop 触发 ErrConnectionWriteTimeout
 		// 或 ErrInvalidMsgType），从已关闭会话补取内部 shutdownErr，避免落入 unknown。
 		if sessionErr == nil &&
-			marked != muxCloseActive && marked != muxCloseExpired &&
-			hint != muxCloseActive && hint != muxCloseExpired {
+			!intentionalMuxClose(marked) &&
+			!intentionalMuxClose(hint) {
 			if extracted := extractYamuxShutdownErr(m.session.Load()); extracted != nil {
 				sessionErr = extracted
 				m.recordSessionErr(extracted)
@@ -372,7 +373,7 @@ func (m *muxSessionMeta) recordClose(hint string) string {
 		}
 
 		entry := logrus.WithFields(fields)
-		if reason == muxCloseActive || reason == muxCloseExpired {
+		if intentionalMuxClose(reason) {
 			entry.Info("TCPMux 会话关闭")
 		} else {
 			entry.Warn("TCPMux 会话异常关闭")
@@ -381,11 +382,15 @@ func (m *muxSessionMeta) recordClose(hint string) string {
 	return m.closeReason()
 }
 
+func intentionalMuxClose(reason string) bool {
+	return reason == muxCloseActive || reason == muxCloseExpired || reason == muxCloseScaleDown
+}
+
 func resolveCloseReason(marked, hint, yamuxReason string, sessionErr, readErr, writeErr error) string {
-	if marked == muxCloseActive || marked == muxCloseExpired {
+	if intentionalMuxClose(marked) {
 		return marked
 	}
-	if hint == muxCloseActive || hint == muxCloseExpired {
+	if intentionalMuxClose(hint) {
 		return hint
 	}
 	if yamuxReason != "" {

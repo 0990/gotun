@@ -1,6 +1,39 @@
-# TCPMux 第一阶段使用说明
+# TCPMux 动态连接池与监控
 
-这版保留轮询、连接池大小、拥塞控制和 Yamux 窗口。目标是用两端的观测数据判断卡顿是否集中在几条连接上。[本地验收报告](tcpmux-acceptance.md) 记录了实验条件和局限。
+## 设置连接数
+
+普通隧道在管理后台「高级设置」填写出口最小、最大连接数。frpc 的入口也会拨出，两个方向各有自己的池。接收侧无需调整。以下为拨出侧扩展配置的 JSON 内容。
+
+```json
+{"mux_min_conn":2,"mux_max_conn":50,"frame_header_enable":true}
+```
+
+- 启动时只预建最小连接数。最大值约束底层连接，不限制逻辑流数量。池满后仍可复用就绪连接。
+- 只配置 `mux_conn: 10` 的旧隧道继续固定使用 10 条。试用动态模式时改为两个新字段。设为相同值即可恢复固定轮询。回退旧程序前还需把配置改回旧字段。
+- 两端的帧头开关要一致。调整池大小不需要改变帧头、拥塞控制、Yamux 窗口或 `notsent_lowat`。
+
+## 如何判断扩缩容
+
+动态池每秒检查一次。以下阈值是初始策略，实际收益需结合短请求耗时、失败率和吞吐验证。
+
+- **扩容**。每秒每 16 条新业务流估算需要一条连接，向上取整。若正在打开的业务流数或本周期打开耗时至少 25 ms 的成功业务流数达到就绪连接数的两倍，则尝试再增加一条。每次异步增加一条，冷却 2 秒。扩容失败后按下一次需求重新判断，故障重拨单独统计。
+- **大流量**。单连接业务读写合计连续 2 秒达到 256 KiB/s 时标为大流量，目标至少为大流量连接数加一。业务优先轮询普通连接，再考虑大流量连接和拥塞连接。帧探测与带宽测试轮询就绪连接，开流次数、耗时和载荷不计入扩容需求。
+- **拥塞**。Linux 下，发送队列非空且最近 2 秒没有写进展，或平滑 RTT 同时超过 200 ms 和该连接最低值的 3 倍并出现重传增长或拥塞窗口降到 2 段及以下，会标记该连接。所有就绪连接都标记拥塞时暂缓扩容。有监控时读取采样缓存，无监控时直接读取 TCP_INFO。缺测时仍可按业务压力扩缩容。拨出端的 TCP_INFO 只反映本段发送方向。
+- **缩容**。需求持续低于就绪数 120 秒后，每秒至多选一条非大流量连接停止分配，优先选择流数少的连接。等所有逻辑流关闭且没有正在打开的流后再释放。已有流不迁移、不重放。负载反弹时优先恢复可用的排空连接。长连接可能让实际连接数长时间高于最小值。`auto_expire` 是独立的过期重建机制。
+
+## 日志与看板
+
+查看「TCPMux 连接池调整」日志中的 `tunnel`、`slot`、`gen`、`action`、`reason`、`ready`、`opens_per_sec`、`pending`、`slow_opens`、`heavy` 和 `congested`。扩容失败记 Warn，暂缓扩容记 Debug，其余调整记 Info。看板的「拨出池 · 连接状态」和「拨出池 · 调整事件累计」可与开流延迟、帧探测、积压和重拨同屏对照。
+
+| 动作 | 原因与含义 |
+|---|---|
+| grow / ready | burst、opening、heavy 分别表示新流突增、打开压力、大流量触发扩容。ready 表示扩容成功 |
+| grow_failed | timeout、refused 等拨号错误分类 |
+| suppress | congestion 表示全池拥塞，limit 表示达到上限 |
+| drain / retire | 低负载停止接收新流，排空后回收 |
+| resume | 需求恢复或没有可用的就绪连接，重新分配新流 |
+
+主动缩容在拨出端记为 `session_closes_total{reason="scale_down"}`。接收端可能仅看到对端关闭。不要将所有关闭都视为掉线。对照试验建议先保存固定连接数下的基线，然后只调整一条隧道。记录相同负载下的业务 P95/P99、超时、吞吐和平均连接数。[早期本地验收报告](tcpmux-acceptance.md) 只覆盖当时的固定连接池。
 
 ## 部署与回退
 
@@ -16,7 +49,7 @@ tcpmux_metrics_disabled: false
 tcpmux_metric_slots: 10
 ```
 
-`metrics_listen` 为空时不开启采样。已启用监控的实例升级后默认只增加汇总指标。槽位明细默认 0，取值限制在 0 到 64，设置 10 表示额外暴露拨出槽位 0 到 9，不改变连接池大小。接收端只导出汇总。
+`metrics_listen` 为空时不导出监控指标。已启用监控的实例升级后默认只增加汇总指标。槽位明细默认 0，取值限制在 0 到 64，设置 10 表示额外暴露拨出槽位 0 到 9，不改变连接池大小。接收端只导出汇总。
 
 ## 看板怎么读
 
@@ -33,6 +66,8 @@ tcpmux_metric_slots: 10
 
 | 指标 | 类型 | 含义 |
 | --- | --- | --- |
+| pool_connections | Gauge | 按 tunnel、state 汇总。min、max 为上下限，ready、connecting、draining、closing 为就绪、建连、排空、关闭中。heavy、congested 是就绪连接的子集，不可重复相加 |
+| pool_events_total | Counter | 按 tunnel、action、reason 累计调整事件。各动作首次出现时创建序列，进程重启后清零 |
 | connections / sampled_connections | Gauge | 底层连接总数 / 最近一次成功且不超过 6 秒的连接数 |
 | active_streams / pending_opens | Gauge | 拨出端存活流数 / 已选中正在打开的流数。按 purpose 区分 business、probe、bandwidth |
 | open_duration_seconds | Histogram | 按 tunnel、purpose、result 统计，包含连接池等待 |
@@ -45,7 +80,7 @@ tcpmux_metric_slots: 10
 | tcp_retransmitted_bytes_total | Counter | 同一连接连续有效读数的增量，首次采样建立基线。首次之前和关闭前最后一次采样以后的重传未计入 |
 | last_sample_seconds | Gauge | 最近成功采样的 Unix 秒，汇总取已有成功记录中最早值 |
 | sample_errors_total | Counter | 额外标签 reason 为 read 或 unsupported |
-| session_closes_total | Counter | 底层 TCPMux 会话关闭次数，额外标签 reason 为有限关闭原因（如 active_close、expired、keepalive_timeout、open_error、write_timeout、conn_reset、peer_eof、goaway、io_error、protocol_error、unknown） |
+| session_closes_total | Counter | 底层 TCPMux 会话关闭次数，额外标签 reason 为有限关闭原因（如 active_close、scale_down、expired、keepalive_timeout、open_error、write_timeout、conn_reset、peer_eof、goaway、io_error、protocol_error、unknown） |
 | redial_total | Counter | 拨出槽运行期重拨次数，标签 tunnel、slot、result（success/error）、reason（成功时为触发原因，失败时为有限错误分类） |
 | redial_duration_seconds | Histogram | 拨出槽单次重拨耗时（秒），标签 tunnel、slot、result |
 

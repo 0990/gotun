@@ -32,7 +32,9 @@ type Config struct {
 }
 
 type Extend struct {
-	MuxConn           int  `json:"mux_conn"`
+	MuxConn           int  `json:"mux_conn,omitzero"`
+	MuxMinConn        int  `json:"mux_min_conn,omitzero"`
+	MuxMaxConn        int  `json:"mux_max_conn,omitzero"`
 	AutoExpire        int  `json:"auto_expire"`
 	FrameHeaderEnable bool `json:"frame_header_enable"`
 	ProbeIntervalSec  int  `json:"probe_interval_sec"`
