@@ -408,7 +408,7 @@ func (m *muxMonitor) Collect(ch chan<- prometheus.Metric) {
 	}
 }
 
-var poolStateLabels = [...]string{"min", "max", "ready", "connecting", "draining", "closing", "heavy", "congested", "target"}
+var poolStateLabels = [...]string{"min", "max", "ready", "connecting", "draining", "closing", "heavy", "congested", "target", "isolated"}
 
 type poolSnapshot [len(poolStateLabels)]int
 
@@ -419,7 +419,7 @@ func (p *tcpMuxPool) publish() {
 	}
 	l := p.load()
 	target, _ := l.demand(p.out.poolNum)
-	stats := poolSnapshot{p.out.poolNum, p.out.extend.MuxMaxConn, l.ready, l.connecting, 0, 0, l.heavy, l.congested, min(target, p.out.extend.MuxMaxConn)}
+	stats := poolSnapshot{p.out.poolNum, p.out.extend.MuxMaxConn, l.ready, l.connecting, 0, 0, l.heavy, l.congested, min(target, p.out.extend.MuxMaxConn), l.isolated}
 	for _, s := range p.slots {
 		switch s.state {
 		case poolDraining:

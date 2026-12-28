@@ -33,6 +33,7 @@ type tcpMuxSlot struct {
 	*streamMakerContainer
 	state            poolState
 	opening          int
+	ping             muxPingHealth
 	heavy, congested bool
 	busySince        time.Time
 	minRTT           float64
@@ -46,6 +47,7 @@ type tcpMuxPool struct {
 	ctx                   context.Context
 	cancel                context.CancelFunc
 	wg                    sync.WaitGroup
+	pingWG                sync.WaitGroup
 	mu                    sync.Mutex
 	slots                 []*tcpMuxSlot
 	next                  int
@@ -106,6 +108,8 @@ func (p *tcpMuxPool) stop() {
 	for _, s := range p.slots {
 		_ = s.Close()
 	}
+	// 先停维护任务，再关闭会话唤醒阻塞的 Ping，最后回收探测任务。
+	p.pingWG.Wait()
 	if m := p.monitor; m != nil {
 		m.mu.Lock()
 		delete(m.pools, p)
@@ -117,7 +121,7 @@ func (p *tcpMuxPool) dynamic() bool {
 	return p.out.poolNum < p.out.extend.MuxMaxConn
 }
 
-// 动态池按普通、大流量、拥塞分级，同级选择业务流最少的连接，平局轮询。
+// 动态池按普通、大流量、拥塞、隔离分级，同级选择业务流最少的连接，平局轮询。
 func (p *tcpMuxPool) reserve(kind int) (*tcpMuxSlot, *TCPYamuxSession, <-chan struct{}) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -126,7 +130,7 @@ func (p *tcpMuxPool) reserve(kind int) (*tcpMuxSlot, *TCPYamuxSession, <-chan st
 	}
 	var chosen *tcpMuxSlot
 	var session *TCPYamuxSession
-	best := 3
+	best := 4
 	var least int64
 	balance := kind == 0 && p.dynamic()
 	for i := range len(p.slots) {
@@ -136,7 +140,9 @@ func (p *tcpMuxPool) reserve(kind int) (*tcpMuxSlot, *TCPYamuxSession, <-chan st
 		}
 		score := 0
 		if balance {
-			if s.congested {
+			if s.ping.isolated {
+				score = 3
+			} else if s.congested || s.ping.delayed() {
 				score = 2
 			} else if s.heavy {
 				score = 1
@@ -164,10 +170,10 @@ func (p *tcpMuxPool) reserve(kind int) (*tcpMuxSlot, *TCPYamuxSession, <-chan st
 			break
 		}
 	}
-	// 全部就绪槽故障时可撤销一次排空，避免业务空等重拨。
-	if chosen == nil && kind == 0 {
+	// 全部就绪槽故障或隔离时优先撤销一次排空。无替代连接时仍允许隔离槽兜底。
+	if kind == 0 && (chosen == nil || chosen.ping.isolated) {
 		for _, s := range p.slots {
-			if s.state != poolDraining || s.congested {
+			if s.state != poolDraining || s.ping.isolated || s.congested {
 				continue
 			}
 			if maker, ok := s.GetMaker(); ok {
@@ -279,6 +285,7 @@ func (p *tcpMuxPool) dial(s *tcpMuxSlot, trigger string) {
 		} else {
 			s.state = poolReady
 			p.notifyReady()
+			s.ping = muxPingHealth{}
 			s.heavy, s.congested, s.sampled = false, false, false
 			s.minRTT, s.busySince = 0, time.Time{}
 			if trigger == "" {
@@ -298,6 +305,7 @@ func (p *tcpMuxPool) dial(s *tcpMuxSlot, trigger string) {
 
 type poolLoad struct {
 	ready, connecting, heavy, congested, business int
+	isolated, impaired                            int
 	current, draining                             int // 实际存活的会话数及其中仍在排空的数量
 }
 
@@ -315,6 +323,12 @@ func (p *tcpMuxPool) load() poolLoad {
 			}
 			if s.congested {
 				l.congested++
+			}
+			if s.ping.isolated {
+				l.isolated++
+			}
+			if s.congested || s.ping.isolated {
+				l.impaired++
 			}
 		case poolDraining:
 			// 排空中的存量业务仍占用容量。
@@ -360,13 +374,13 @@ func (p *tcpMuxPool) grow(now time.Time) bool {
 			p.event(nil, "suppress", why)
 		}
 	}
-	if l.ready > 0 && l.congested == l.ready {
+	if l.ready > 0 && l.impaired == l.ready {
 		suppress("congestion")
 		return false
 	}
 	changed := false
 	for _, s := range p.slots {
-		if s.state != poolDraining || s.heavy || s.congested {
+		if s.state != poolDraining || s.ping.isolated || s.heavy || s.congested {
 			continue
 		}
 		if _, ok := s.GetMaker(); !ok {
@@ -438,6 +452,7 @@ func (p *tcpMuxPool) maintain(now time.Time) {
 			}
 			if !y.IsClosed() {
 				s.observe(y, now, elapsed)
+				p.checkPing(s, y)
 			}
 		case poolReady:
 			maker, ok := s.GetMaker()
@@ -450,9 +465,14 @@ func (p *tcpMuxPool) maintain(now time.Time) {
 			}
 			y := maker.(*TCPYamuxSession)
 			s.observe(y, now, elapsed)
-			// 优先排空流数最少的槽。业务流量与探测/测速分开计量。
+			p.checkPing(s, y)
+			// 优先排空隔离槽，同类中选择存活流最少的槽。
+			if s.heavy || s.opening > 0 {
+				continue
+			}
 			active := y.session.NumStreams()
-			if !s.heavy && s.opening == 0 && (drain == nil || active <= fewest) {
+			if drain == nil || (s.ping.isolated && !drain.ping.isolated) ||
+				(s.ping.isolated == drain.ping.isolated && active <= fewest) {
 				drain, fewest = s, active
 			}
 		}
@@ -469,7 +489,11 @@ func (p *tcpMuxPool) maintain(now time.Time) {
 	if p.lowSince.IsZero() {
 		p.lowSince = now
 	}
-	if drain != nil && now.Sub(p.lowSince) >= muxShrinkDelay {
+	// 隔离期间保留足够的健康连接，避免把新流挤回隔离槽。
+	if drain == nil || (!drain.ping.isolated && l.ready-l.isolated <= target) {
+		return
+	}
+	if now.Sub(p.lowSince) >= muxShrinkDelay {
 		drain.state = poolDraining
 		p.event(drain, "drain", "low_load")
 	}
@@ -541,7 +565,7 @@ func (p *tcpMuxPool) event(s *tcpMuxSlot, action, reason string) {
 	fields := logrus.Fields{"tunnel": p.out.name, "action": action, "reason": reason,
 		"min": p.out.poolNum, "max": p.out.extend.MuxMaxConn, "ready": l.ready,
 		"target": min(target, p.out.extend.MuxMaxConn), "business": l.business, "connecting": l.connecting,
-		"heavy": l.heavy, "congested": l.congested}
+		"heavy": l.heavy, "congested": l.congested, "isolated": l.isolated}
 	if action == "grow_failed" {
 		fields["retry_ms"] = p.backoff.Milliseconds()
 	}

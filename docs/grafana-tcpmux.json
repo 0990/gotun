@@ -1348,7 +1348,7 @@
       "id": 28,
       "title": "拨出池 · 连接状态",
       "type": "timeseries",
-      "description": "target 为目标连接数，ready 为就绪连接数。并发业务流为存活与正在打开的业务流之和。heavy 和 congested 是就绪连接的子集。min、max 为配置上下限。",
+      "description": "target 为目标连接数，ready 为就绪连接数。并发业务流为存活与正在打开的业务流之和。heavy、congested 和 isolated 是就绪连接的子集。isolated 为 Ping 异常后暂时隔离的连接。min、max 为配置上下限。",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
@@ -1403,7 +1403,7 @@
       "id": 29,
       "title": "拨出池 · 调整事件累计",
       "type": "timeseries",
-      "description": "按动作和原因查看进程内累计值。grow 为扩容尝试，ready 为成功，drain 为开始排空，retire 为回收，suppress 为暂缓扩容。",
+      "description": "按动作和原因查看进程内累计值。grow 为扩容尝试，ready 为成功，drain 为开始排空，retire 为回收，suppress 为暂缓扩容，isolate 为 Ping 异常隔离，recover 为恢复分配。",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
